@@ -351,7 +351,11 @@ impl Shared {
     }
 
     pub fn new_command_buffer(&self) -> Mt<Po<dyn MTLCommandBuffer>> {
-        Mt(self.queue.commandBuffer().expect("Metal returned no command buffer"))
+        // `commandBuffer` hands back an autoreleased buffer. On a thread whose pool never
+        // drains (a test, a loader thread), that extra reference kept every dropped encoder's
+        // buffer alive, and the queue stopped handing out new ones at its limit of 64.
+        let raw = objc2::rc::autoreleasepool(|_| self.queue.commandBuffer());
+        Mt(raw.expect("Metal returned no command buffer"))
     }
 
     /// Run `f` on the pending-writes blit encoder (created on first use).
