@@ -907,10 +907,17 @@ pub(crate) enum Garbage {
     Accel(vk::AccelerationStructureKHR, vk::Buffer, Allocation),
 }
 
+/// A command pool and the one command buffer allocated from it (`Shared::begin_cmd`). The two
+/// go back to the idle list together: a reset pool's command buffer is begun again, not
+/// allocated anew. Allocating one from a reused pool each time left every earlier one
+/// allocated in it until the pool was destroyed - several command buffers a frame, which the
+/// driver holds in the program's memory (MoltenVK: 181 000 of them, 116 MB, after 7 minutes).
+pub(crate) type CmdPool = (vk::CommandPool, vk::CommandBuffer);
+
 /// What a command buffer holds until the GPU has run it.
 #[derive(Default)]
 pub(crate) struct Recording {
-    pub cmd_pools: Vec<vk::CommandPool>,
+    pub cmd_pools: Vec<CmdPool>,
     pub desc_pools: Vec<vk::DescriptorPool>,
     pub keep: Vec<Keep>,
     pub temp: Vec<Garbage>,
@@ -1019,7 +1026,7 @@ pub(crate) struct Shared {
     /// Textures made since the last submission (see `zero_new_textures`).
     pub fresh: Mutex<Vec<std::sync::Weak<crate::resource::TextureInner>>>,
     garbage: Mutex<Vec<(u64, Garbage)>>,
-    free_cmd_pools: Mutex<Vec<vk::CommandPool>>,
+    free_cmd_pools: Mutex<Vec<CmdPool>>,
     free_desc_pools: Mutex<Vec<vk::DescriptorPool>>,
     pub set_layouts: Mutex<HashMap<SetLayoutKey, vk::DescriptorSetLayout>>,
     pub info: t::AdapterInfo,
@@ -1053,13 +1060,22 @@ impl Shared {
         }
     }
 
-    pub fn take_cmd_pool(&self) -> vk::CommandPool {
+    /// An idle pool with its command buffer (reset with the pool, so in the initial state), or
+    /// a new pool with one allocated from it.
+    pub fn take_cmd_pool(&self) -> CmdPool {
         if let Some(p) = self.free_cmd_pools.lock().pop() {
             return p;
         }
         let info = vk::CommandPoolCreateInfo::default().queue_family_index(self.caps.family).flags(vk::CommandPoolCreateFlags::TRANSIENT);
         // SAFETY: a plain creation.
-        unsafe { self.raw.create_command_pool(&info, None) }.expect("out of memory for a command pool")
+        let pool = unsafe { self.raw.create_command_pool(&info, None) }.expect("out of memory for a command pool");
+        let info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        // SAFETY: the pool is new and ours alone.
+        let cmd = unsafe { self.raw.allocate_command_buffers(&info) }.expect("out of memory for a command buffer")[0];
+        (pool, cmd)
     }
 
     pub fn take_desc_pool(&self) -> Option<vk::DescriptorPool> {
@@ -1068,15 +1084,11 @@ impl Shared {
 
     /// A new primary command buffer from a pool of its own, begun, with the barrier that
     /// orders it after everything submitted before.
-    pub fn begin_cmd(&self) -> (vk::CommandPool, vk::CommandBuffer) {
+    pub fn begin_cmd(&self) -> (CmdPool, vk::CommandBuffer) {
         let pool = self.take_cmd_pool();
-        let info = vk::CommandBufferAllocateInfo::default()
-            .command_pool(pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        // SAFETY: the pool is ours alone until the command buffer completes.
-        let cmd = unsafe { self.raw.allocate_command_buffers(&info) }.expect("out of memory for a command buffer")[0];
-        // SAFETY: as above.
+        let cmd = pool.1;
+        // SAFETY: the pool is ours alone until the command buffer completes; its command
+        // buffer is new or was reset with the pool.
         unsafe {
             self.raw
                 .begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
@@ -1416,11 +1428,12 @@ impl Shared {
         unsafe {
             for p in rec.cmd_pools {
                 let mut idle = self.free_cmd_pools.lock();
-                if idle.len() < IDLE_POOLS && self.raw.reset_command_pool(p, vk::CommandPoolResetFlags::empty()).is_ok() {
+                if idle.len() < IDLE_POOLS && self.raw.reset_command_pool(p.0, vk::CommandPoolResetFlags::empty()).is_ok() {
                     idle.push(p);
                 } else {
                     drop(idle);
-                    self.raw.destroy_command_pool(p, None);
+                    // (its command buffer goes with it)
+                    self.raw.destroy_command_pool(p.0, None);
                 }
             }
             for p in rec.desc_pools {
@@ -1500,7 +1513,7 @@ impl Drop for Shared {
             for g in garbage {
                 self.destroy(g);
             }
-            for p in self.free_cmd_pools.lock().drain(..) {
+            for (p, _) in self.free_cmd_pools.lock().drain(..) {
                 self.raw.destroy_command_pool(p, None);
             }
             for p in self.free_desc_pools.lock().drain(..) {
