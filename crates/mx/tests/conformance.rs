@@ -2552,3 +2552,37 @@ fn command_recording_survives_a_burst_of_retired_and_abandoned_lists() {
         assert!(g.read(enc, &t).iter().all(|p| *p == [0, 255, 0, 255]));
     }
 }
+
+/// Where the driver counts what the program holds (DXGI, VK_EXT_memory_budget, Metal), the
+/// count takes in a buffer as it is made: openOMSI keeps the whole card within the player's
+/// video memory setting by it, and a program that counts only its own textures and meshes
+/// misses the free room inside the allocator's blocks, which grew to gigabytes on a long drive.
+#[test]
+fn memory_usage_takes_in_a_new_buffer() {
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter = Instance::new().default_adapter().expect("a GPU mX can use");
+    let Some(before) = adapter.memory_info().and_then(|m| m.usage_bytes) else {
+        eprintln!("skipped: the driver does not count the program's memory");
+        return;
+    };
+    let (device, _queue) = adapter
+        .request_device(&DeviceDescriptor {
+            label: Some("conformance"),
+            ..Default::default()
+        })
+        .unwrap();
+    const SIZE: u64 = 64 << 20;
+    let buffer = device
+        .create_buffer(&BufferDescriptor {
+            label: Some("counted"),
+            size: SIZE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        })
+        .unwrap();
+    let after = adapter.memory_info().and_then(|m| m.usage_bytes).expect("still counted");
+    assert!(after >= before + SIZE / 2, "{before} -> {after} with a {SIZE}-byte buffer");
+    let budget = adapter.memory_info().and_then(|m| m.budget_bytes);
+    assert!(budget.is_none_or(|b| b > 0));
+    drop(buffer);
+    drop(guard);
+}

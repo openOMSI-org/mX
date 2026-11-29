@@ -101,6 +101,11 @@ pub struct AdapterMemory {
     pub dedicated_bytes: u64,
     /// What the driver lets the program allocate all together, where it says.
     pub budget_bytes: Option<u64>,
+    /// What the program holds in that memory now, as the driver counts it, where it says:
+    /// every allocation, with the free room inside the blocks a suballocator keeps (a program
+    /// counting its own textures and buffers misses that, and the driver's budget is against
+    /// this count).
+    pub usage_bytes: Option<u64>,
 }
 
 /// What a device can hold. The bindless capacities are fixed when the device is opened.

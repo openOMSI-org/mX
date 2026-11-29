@@ -116,6 +116,7 @@ impl Adapter {
         Some(t::AdapterMemory {
             dedicated_bytes: set,
             budget_bytes: Some(set),
+            usage_bytes: Some(self.raw.currentAllocatedSize() as u64),
         })
     }
 

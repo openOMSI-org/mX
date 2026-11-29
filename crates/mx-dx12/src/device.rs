@@ -325,13 +325,14 @@ impl Adapter {
         // SAFETY: plain queries of a live adapter.
         unsafe {
             let desc = self.0.raw.GetDesc1().ok()?;
-            let budget = self.0.raw.cast::<IDXGIAdapter3>().ok().and_then(|a| {
+            let local = self.0.raw.cast::<IDXGIAdapter3>().ok().and_then(|a| {
                 let mut info = windows::Win32::Graphics::Dxgi::DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-                a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok().map(|()| info.Budget)
+                a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok().map(|()| info)
             });
             Some(t::AdapterMemory {
                 dedicated_bytes: desc.DedicatedVideoMemory as u64,
-                budget_bytes: budget,
+                budget_bytes: local.map(|i| i.Budget),
+                usage_bytes: local.map(|i| i.CurrentUsage),
             })
         }
     }

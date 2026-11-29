@@ -188,14 +188,15 @@ impl Adapter {
     pub fn memory_info(&self) -> Option<t::AdapterMemory> {
         let d = &self.0.desc;
         let dedicated = if d.DedicatedVideoMemory > 0 { d.DedicatedVideoMemory as u64 } else { d.SharedSystemMemory as u64 };
-        let budget = self.0.raw.cast::<IDXGIAdapter3>().ok().and_then(|a| {
+        let local = self.0.raw.cast::<IDXGIAdapter3>().ok().and_then(|a| {
             let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
             // SAFETY: a plain query into `info`.
-            unsafe { a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok().map(|_| info.Budget)
+            unsafe { a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok().map(|_| info)
         });
         Some(t::AdapterMemory {
             dedicated_bytes: dedicated,
-            budget_bytes: budget,
+            budget_bytes: local.map(|i| i.Budget),
+            usage_bytes: local.map(|i| i.CurrentUsage),
         })
     }
 

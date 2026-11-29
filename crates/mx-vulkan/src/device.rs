@@ -213,6 +213,8 @@ pub(crate) struct Caps {
     pub zero_init: bool,
     pub portability: bool,
     pub swapchain: bool,
+    /// VK_EXT_memory_budget: the heaps' budget and usage for `Adapter::memory_info`.
+    pub memory_budget: bool,
     pub multi_draw_indirect: bool,
     /// `drawIndirectCount` (Vulkan 1.2): GPU-driven draw counts.
     pub draw_indirect_count: bool,
@@ -416,6 +418,7 @@ impl Adapter {
                 zero_init: zero_init != 0 && !portability,
                 portability,
                 swapchain: has_ext(&extensions, khr::swapchain::NAME),
+                memory_budget: has_ext(&extensions, ext::memory_budget::NAME),
                 multi_draw_indirect: core.multi_draw_indirect != 0,
                 draw_indirect_count: f12.draw_indirect_count != 0,
                 precise_occlusion: core.occlusion_query_precise != 0,
@@ -480,18 +483,31 @@ impl Adapter {
         self.0.caps.limits
     }
 
-    /// The GPU's memory: its largest device-local heap (the budget is not asked for).
+    /// The GPU's memory: its largest device-local heap, with that heap's budget and what the
+    /// process holds in it where VK_EXT_memory_budget tells them.
     pub fn memory_info(&self) -> Option<t::AdapterMemory> {
-        // SAFETY: a plain query of a live physical device.
-        let mem = unsafe { self.0.instance.raw.get_physical_device_memory_properties(self.0.phys) };
-        let largest = mem.memory_heaps[..mem.memory_heap_count as usize]
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mem = if self.0.caps.memory_budget {
+            let mut p2 = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+            // SAFETY: a plain query of a live physical device that has the extension; the
+            // chain points at a local that outlives the call.
+            unsafe { self.0.instance.raw.get_physical_device_memory_properties2(self.0.phys, &mut p2) };
+            p2.memory_properties
+        } else {
+            // SAFETY: a plain query of a live physical device.
+            unsafe { self.0.instance.raw.get_physical_device_memory_properties(self.0.phys) }
+        };
+        let (heap, size) = mem.memory_heaps[..mem.memory_heap_count as usize]
             .iter()
-            .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-            .map(|h| h.size)
-            .max()?;
+            .enumerate()
+            .filter(|(_, h)| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|(i, h)| (i, h.size))
+            .max_by_key(|(_, s)| *s)?;
+        let told = self.0.caps.memory_budget;
         Some(t::AdapterMemory {
-            dedicated_bytes: largest,
-            budget_bytes: None,
+            dedicated_bytes: size,
+            budget_bytes: told.then(|| budget.heap_budget[heap]).filter(|b| *b > 0),
+            usage_bytes: told.then(|| budget.heap_usage[heap]),
         })
     }
 
@@ -591,6 +607,9 @@ impl Adapter {
         let mut exts: Vec<&CStr> = Vec::new();
         if caps.swapchain {
             exts.push(khr::swapchain::NAME);
+        }
+        if caps.memory_budget {
+            exts.push(ext::memory_budget::NAME);
         }
         if caps.portability {
             exts.push(khr::portability_subset::NAME);
