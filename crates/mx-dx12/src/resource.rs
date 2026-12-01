@@ -125,7 +125,9 @@ impl Buffer {
         self.0.usage
     }
 
-    fn map<R>(&self, range: Range<u64>, write: bool, f: impl FnOnce(*mut u8, usize) -> R) -> Result<R> {
+    /// Map `range` for `f`. With `wait`, the queue is drained first; without it the caller has
+    /// seen the submissions that use the buffer done (`map_read_now`).
+    fn map<R>(&self, range: Range<u64>, write: bool, wait: bool, f: impl FnOnce(*mut u8, usize) -> R) -> Result<R> {
         let (flag, what) = if write {
             (t::BufferUsages::MAP_WRITE, "map_write")
         } else {
@@ -137,7 +139,11 @@ impl Buffer {
             "{what} range {range:?} outside the buffer ({} bytes)",
             self.0.size
         );
-        self.0.shared.wait_idle()?;
+        // (a full drain: unconditional, it stalled the frame every time openOMSI read back a
+        // value it had already seen finished, as its exposure meter every 8th frame)
+        if wait {
+            self.0.shared.wait_idle()?;
+        }
         let mut p = std::ptr::null_mut();
         let read = if write {
             D3D12_RANGE { Begin: 0, End: 0 }
@@ -168,21 +174,21 @@ impl Buffer {
     /// the bytes are those the last submission left. Needs `MAP_READ`.
     pub fn map_read<R>(&self, range: Range<u64>, f: impl FnOnce(&[u8]) -> R) -> Result<R> {
         // SAFETY: the mapped range, read-only, while the GPU is idle.
-        self.map(range, false, |p, n| f(unsafe { std::slice::from_raw_parts(p, n) }))
+        self.map(range, false, true, |p, n| f(unsafe { std::slice::from_raw_parts(p, n) }))
     }
 
     /// Read the buffer's contents now, without waiting: the caller knows the submissions
     /// that wrote it are done (`Device::is_done`), as after wgpu's `map_async`. Needs `MAP_READ`.
     pub fn map_read_now<R>(&self, range: Range<u64>, f: impl FnOnce(&[u8]) -> R) -> Result<R> {
-        // SAFETY: the mapped range, read-only, while the GPU is idle.
-        self.map(range, false, |p, n| f(unsafe { std::slice::from_raw_parts(p, n) }))
+        // SAFETY: the mapped range, read-only; the submissions that wrote it are done.
+        self.map(range, false, false, |p, n| f(unsafe { std::slice::from_raw_parts(p, n) }))
     }
 
     /// Write the buffer's contents from the CPU. Waits until the GPU has finished all
     /// submitted work first. Needs `MAP_WRITE`.
     pub fn map_write<R>(&self, range: Range<u64>, f: impl FnOnce(&mut [u8]) -> R) -> Result<R> {
         // SAFETY: the mapped range, which nothing else uses while the GPU is idle.
-        self.map(range, true, |p, n| f(unsafe { std::slice::from_raw_parts_mut(p, n) }))
+        self.map(range, true, true, |p, n| f(unsafe { std::slice::from_raw_parts_mut(p, n) }))
     }
 
     /// The CPU address of a `MAP_READ` / `MAP_WRITE` buffer's bytes, for mapping without
