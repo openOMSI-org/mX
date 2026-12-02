@@ -2668,6 +2668,69 @@ fn resource_churn_retires_heap_slots() {
     }
 }
 
+/// Exercise larger uploads, copies, readback and retirement on one long-lived
+/// device. Slot accounting is exact; process RSS is sampled by the CI runner.
+#[test]
+fn memory_stress_repeated_uploads() {
+    let g = gpu();
+    let initial = (g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use());
+    let rounds = std::env::var("MX_MEMORY_ROUNDS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16).clamp(8, 4096);
+    let data = vec![0x5au8; 1 << 20];
+    for round in 0..rounds {
+        {
+            let src = g
+                .device
+                .create_buffer(&BufferDescriptor {
+                    label: Some("stress upload"),
+                    size: data.len() as u64,
+                    usage: BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+                })
+                .unwrap();
+            let dst = g
+                .device
+                .create_buffer(&BufferDescriptor {
+                    label: Some("stress readback"),
+                    size: data.len() as u64,
+                    usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+                })
+                .unwrap();
+            g.queue.write_buffer(&src, 0, &data).unwrap();
+            let mut enc = g.device.create_command_encoder(None);
+            enc.copy_buffer_to_buffer(&src, 0, &dst, 0, data.len() as u64);
+            g.device.wait(g.queue.submit([enc.finish()])).unwrap();
+            dst.map_read(0..dst.size(), |bytes| assert_eq!(bytes, data.as_slice())).unwrap();
+            let textures: Vec<_> = (0..16).map(|_| g.solid([round as u8, 17, 91, 255])).collect();
+            let sampler = g.device.create_sampler(&Default::default()).unwrap();
+            g.device.wait(g.queue.submit([])).unwrap();
+            drop((textures, sampler));
+        }
+        g.device.wait(g.queue.submit([])).unwrap();
+        assert_eq!((g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use()), initial, "retired heap slots after round {round}");
+        if (round + 1) % (rounds / 8) == 0 || round + 1 == rounds {
+            eprintln!("MX_MEMORY_CHECKPOINT {}/{}", round + 1, rounds);
+            if std::env::var_os("MX_MEMORY_SAMPLE").is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn metal_runtime_probe() {
+    let adapter = Instance::with_backends(Backends::METAL).adapter_for(Backend::Metal);
+    match adapter {
+        Ok(adapter) => match adapter.request_device(&DeviceDescriptor::default()) {
+            Ok((device, _queue)) => {
+                device.wait_idle().unwrap();
+                eprintln!("MX_METAL_RUNTIME_AVAILABLE");
+            }
+            Err(e) => eprintln!("MX_METAL_RUNTIME_UNAVAILABLE: {e}"),
+        },
+        Err(e) => eprintln!("MX_METAL_RUNTIME_UNAVAILABLE: {e}"),
+    }
+}
+
 /// Where the driver counts what the program holds (DXGI, VK_EXT_memory_budget, Metal), the
 /// count takes in a buffer as it is made: openOMSI keeps the whole card within the player's
 /// video memory setting by it, and a program that counts only its own textures and meshes
