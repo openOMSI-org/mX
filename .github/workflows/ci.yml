@@ -46,9 +46,14 @@ jobs:
       - name: Unit tests
         run: cargo test -p mx-types -p mx-shader --all-features
       - name: Conformance tests on lavapipe
+        env:
+          MX_BACKENDS: vulkan
+          MX_TEST_EXPECT_BACKEND: vulkan
         run: cargo test -p mx --test conformance -- --test-threads=1
       - name: Conformance tests under the validation layer
         env:
+          MX_BACKENDS: vulkan
+          MX_TEST_EXPECT_BACKEND: vulkan
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_KHRONOS_VALIDATION_VALIDATE_SYNC: "true"
         run: |
@@ -69,6 +74,7 @@ jobs:
       - name: Conformance and openOMSI's OpenGL shaders on llvmpipe (OpenGL ES, then desktop)
         env:
           MX_BACKENDS: gl
+          MX_TEST_EXPECT_BACKEND: gl
         run: |
           xvfb-run -a cargo test -p mx --test conformance --test openomsi_shaders -- --test-threads=1 --nocapture
           MX_GL_DESKTOP=1 xvfb-run -a cargo test -p mx --test conformance --test openomsi_shaders -- --test-threads=1 --nocapture
@@ -114,8 +120,15 @@ jobs:
           cargo clippy -p wgpu-mx --features custom --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test -p mx-types -p mx-shader --all-features
-      - name: Conformance tests on WARP
-        run: cargo test -p mx --test conformance -- --test-threads=1
+      - name: Conformance tests on Direct3D 11 and Direct3D 12
+        run: python tools/backend_matrix.py --case dx11 --case dx12
+      - name: Upload backend conformance reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-backend-conformance
+          path: target/mx-backend-matrix/
+          if-no-files-found: warn
       # (openOMSI's shaders through DXC, as the game ships it: the Windows SDK's dxcompiler.dll
       # and dxil.dll on the path, or mX falls back to FXC)
       - name: openOMSI's shaders through DXC on WARP
