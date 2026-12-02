@@ -33,7 +33,10 @@ pub fn instance_with_descriptor(desc: wgpu::InstanceDescriptor) -> wgpu::Instanc
 
 /// Explicit Standard mX implementation of the wgpu API.
 pub fn instance_standard(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
-    wgpu::Instance::from_custom(MxInstance { standard: true, ..MxInstance::new(desc) })
+    wgpu::Instance::from_custom(MxInstance {
+        standard: true,
+        ..MxInstance::new(desc)
+    })
 }
 
 /// The mX device under a wgpu device made by [`instance`], for interop.
@@ -244,7 +247,10 @@ impl AdapterInterface for MxAdapter {
         if !missing.is_empty() {
             return Box::pin(std::future::ready(Err(RequestDeviceError::UnsupportedFeature(missing).into())));
         }
-        let descriptor = mx::DeviceDescriptor { label: desc.label, ..Default::default() };
+        let descriptor = mx::DeviceDescriptor {
+            label: desc.label,
+            ..Default::default()
+        };
         let opened = if self.1 {
             self.0.request_device_with_profile(&descriptor, mx::BindingProfile::Standard).map(|(d, q, _)| (d, q))
         } else {
