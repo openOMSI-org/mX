@@ -17,8 +17,8 @@ CASES = {
     "dx11": ("dx11", {}),
     "dx12": ("dx12", {}),
     "vulkan": ("vulkan", {}),
-    "gles": ("gl", {}),
-    "gl": ("gl", {"MX_GL_DESKTOP": "1"}),
+    "gles": ("gl", {"MX_GL_API": "es"}),
+    "gl": ("gl", {"MX_GL_API": "desktop"}),
     "metal": ("metal", {}),
     "metal2": ("metal", {"MX_METAL_BOUND": "1", "MX_TEST_EXPECT_TIER": "bound"}),
 }
@@ -52,7 +52,7 @@ def main():
     for case in cases:
         backend, extra = CASES[case]
         env = os.environ.copy()
-        for key in ("MX_BACKENDS", "MX_GL_DESKTOP", "MX_METAL_BOUND",
+        for key in ("MX_BACKENDS", "MX_GL_DESKTOP", "MX_GL_API", "MX_METAL_BOUND",
                     "MX_TEST_EXPECT_BACKEND", "MX_TEST_EXPECT_TIER",
                     "MX_TEST_REQUIRE_HARDWARE"):
             env.pop(key, None)
