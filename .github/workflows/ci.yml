@@ -60,9 +60,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-validationlayers libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri xvfb xauth
           python -m pip install psutil==7.2.1
-      - name: Select desktop OpenGL
-        if: matrix.case == 'gl'
-        run: echo 'MX_GL_DESKTOP=1' >> "$GITHUB_ENV"
+      - name: Select exact OpenGL API
+        if: matrix.backend == 'gl'
+        run: |
+          if [ "${{ matrix.case }}" = gl ]; then
+            echo 'MX_GL_API=desktop' >> "$GITHUB_ENV"
+          else
+            echo 'MX_GL_API=es' >> "$GITHUB_ENV"
+          fi
       - name: Clippy
         if: matrix.case == 'vulkan'
         run: |
