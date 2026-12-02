@@ -13,7 +13,7 @@ use crate::{Error, Mt, Po, Result};
 
 /// One argument buffer and its slots.
 struct Slots {
-    buffer: Mt<Po<dyn MTLBuffer>>,
+    buffer: Option<Mt<Po<dyn MTLBuffer>>>,
     capacity: u32,
     next: u32,
     free: Vec<u32>,
@@ -22,17 +22,21 @@ struct Slots {
 }
 
 impl Slots {
-    fn new(device: &ProtocolObject<dyn MTLDevice>, capacity: u32, label: &str) -> Result<Slots> {
-        let bytes = capacity as usize * 8;
-        let buffer = device
-            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
-            .ok_or_else(|| Error::OutOfMemory(label.into()))?;
-        buffer.setLabel(Some(&crate::ns(label)));
-        // (empty slots read as a null resource: undefined to sample, but never a stale one)
-        // SAFETY: the buffer is `bytes` long and nothing uses it yet.
-        unsafe { std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, bytes) };
+    fn new(device: &ProtocolObject<dyn MTLDevice>, capacity: u32, label: &str, bound: bool) -> Result<Slots> {
+        let buffer = if bound {
+            None
+        } else {
+            let bytes = capacity as usize * 8;
+            let buffer = device
+                .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
+                .ok_or_else(|| Error::OutOfMemory(label.into()))?;
+            buffer.setLabel(Some(&crate::ns(label)));
+            // SAFETY: the buffer is `bytes` long and nothing uses it yet.
+            unsafe { std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0, bytes) };
+            Some(Mt(buffer))
+        };
         Ok(Slots {
-            buffer: Mt(buffer),
+            buffer,
             capacity,
             next: 0,
             free: Vec::new(),
@@ -62,7 +66,9 @@ impl Slots {
         debug_assert!(slot < self.capacity);
         // SAFETY: the slot is inside the buffer; the GPU reads only slots in use, and this one
         // is not (fresh or past its deferred release).
-        unsafe { self.buffer.contents().as_ptr().cast::<u64>().add(slot as usize).write(raw) };
+        if let Some(buffer) = &self.buffer {
+            unsafe { buffer.contents().as_ptr().cast::<u64>().add(slot as usize).write(raw) };
+        }
     }
 
     fn reclaim(&mut self, completed: u64) {
@@ -163,12 +169,12 @@ pub(crate) struct Heap {
 }
 
 impl Heap {
-    pub fn new(device: &ProtocolObject<dyn MTLDevice>, textures: u32, samplers: u32, buffers: u32) -> Result<Heap> {
+    pub fn new(device: &ProtocolObject<dyn MTLDevice>, textures: u32, samplers: u32, buffers: u32, bound: bool) -> Result<Heap> {
         Ok(Heap {
-            textures: Slots::new(device, textures, "mX texture heap")?,
-            samplers: Slots::new(device, samplers, "mX sampler heap")?,
+            textures: Slots::new(device, textures, "mX texture heap", bound)?,
+            samplers: Slots::new(device, samplers, "mX sampler heap", bound)?,
             sampler_objects: HashMap::new(),
-            buffers: Slots::new(device, buffers, "mX buffer heap")?,
+            buffers: Slots::new(device, buffers, "mX buffer heap", bound)?,
             buffer_views: HashMap::new(),
             buffer_views_of: HashMap::new(),
             retired_buffers: Vec::new(),
@@ -179,7 +185,7 @@ impl Heap {
             slot_of: Vec::new(),
             retired: Vec::new(),
             generation: 1,
-            set: residency_set(device),
+            set: if bound { None } else { residency_set(device) },
             set_dirty: false,
             owner: HashMap::new(),
             views_of: HashMap::new(),
@@ -201,7 +207,9 @@ impl Heap {
     /// may write the texture; `storage`: shaders may write it through the heap.
     pub fn add_texture(&mut self, tex: &Po<dyn MTLTexture>, owner: usize, hot: bool, storage: bool) -> Result<u32> {
         let slot = self.textures.alloc("textures")?;
-        self.textures.write(slot, tex.gpuResourceID());
+        if self.textures.buffer.is_some() {
+            self.textures.write(slot, tex.gpuResourceID());
+        }
         self.dense_of[slot as usize] = self.resident.len() as u32;
         self.slot_of.push(slot);
         self.resident.push(Mt(tex.clone()));
@@ -282,7 +290,9 @@ impl Heap {
     /// Put a top-level acceleration structure in the texture table (`Tlas::index`).
     pub fn add_tlas(&mut self, tlas: &Arc<crate::rt::TlasShared>) -> Result<u32> {
         let slot = self.textures.alloc("textures")?;
-        self.textures.write(slot, tlas.raw.gpuResourceID());
+        if self.textures.buffer.is_some() {
+            self.textures.write(slot, tlas.raw.gpuResourceID());
+        }
         self.tlases.insert(slot, tlas.clone());
         self.generation += 1;
         Ok(slot)
@@ -306,7 +316,9 @@ impl Heap {
 
     pub fn add_sampler(&mut self, s: &Po<dyn MTLSamplerState>) -> Result<u32> {
         let slot = self.samplers.alloc("samplers")?;
-        self.samplers.write(slot, s.gpuResourceID());
+        if self.samplers.buffer.is_some() {
+            self.samplers.write(slot, s.gpuResourceID());
+        }
         self.sampler_objects.insert(slot, Mt(s.clone()));
         Ok(slot)
     }
@@ -337,7 +349,9 @@ impl Heap {
     /// `writable`: shaders may write them, so every encoder declares the buffer for writing.
     pub fn add_buffer(&mut self, buffer: &Po<dyn MTLBuffer>, owner: usize, offset: u64, writable: bool) -> Result<u32> {
         let slot = self.buffers.alloc("buffers")?;
-        self.buffers.write_raw(slot, buffer.gpuAddress() + offset);
+        if self.buffers.buffer.is_some() {
+            self.buffers.write_raw(slot, buffer.gpuAddress() + offset);
+        }
         self.buffer_views.insert(
             slot,
             BufferView {
@@ -439,7 +453,7 @@ impl Heap {
 
     /// The three argument buffers, for binding where each pipeline wants them.
     pub fn tables(&self) -> Option<Tables> {
-        Some(Tables([self.textures.buffer.clone(), self.samplers.buffer.clone(), self.buffers.buffer.clone()]))
+        Some(Tables([self.textures.buffer.clone()?, self.samplers.buffer.clone()?, self.buffers.buffer.clone()?]))
     }
 
     /// Declare the heap's textures to a render encoder: with a residency set, those passes
