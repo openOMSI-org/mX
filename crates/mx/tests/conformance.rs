@@ -2633,6 +2633,32 @@ fn command_recording_survives_a_burst_of_retired_and_abandoned_lists() {
     }
 }
 
+/// Repeated allocation, upload, submission and retirement must not leak heap
+/// slots or corrupt readback. Opt-in longer run for qualification runners.
+#[test]
+fn resource_churn_retires_heap_slots() {
+    let g = gpu();
+    let initial = g.device.bindless_textures_in_use();
+    let rounds = std::env::var("MX_STRESS_ROUNDS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16).clamp(1, 10000);
+    for round in 0..rounds {
+        let rgba = [round as u8, 17, 91, 255];
+        let (texture, view) = g.target(TextureFormat::Rgba8Unorm);
+        let mut batch = Vec::new();
+        for _ in 0..16 {
+            batch.push(g.solid(rgba));
+        }
+        let mut enc = g.device.create_command_encoder(None);
+        drop(pass(&mut enc, &view, Color { r: f64::from(rgba[0]) / 255.0, g: f64::from(rgba[1]) / 255.0, b: f64::from(rgba[2]) / 255.0, a: 1.0 }));
+        let pixels = g.read(enc, &texture);
+        assert!(pixels.iter().all(|p| *p == rgba));
+        drop(view);
+        drop(texture);
+        drop(batch);
+        g.device.wait(g.queue.submit([])).unwrap();
+        assert_eq!(g.device.bindless_textures_in_use(), initial, "retired slots after round {round}");
+    }
+}
+
 /// Where the driver counts what the program holds (DXGI, VK_EXT_memory_budget, Metal), the
 /// count takes in a buffer as it is made: openOMSI keeps the whole card within the player's
 /// video memory setting by it, and a program that counts only its own textures and meshes
