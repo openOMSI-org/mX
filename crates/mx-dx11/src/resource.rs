@@ -775,9 +775,14 @@ impl Device {
         // units. Keep backing storage padded to that unit, including the
         // final range; the public buffer size remains the requested size.
         let alignment = if u.contains(t::BufferUsages::UNIFORM) { 256 } else { 16 };
-        let size = desc.size.max(4).next_multiple_of(alignment);
+        let size = desc.size.max(4).checked_next_multiple_of(alignment).ok_or_else(|| Error::Unsupported("buffer size overflow".into()))?;
+        if desc.size > shared.limits.max_buffer_size || size > u32::MAX as u64 {
+            return Err(Error::Unsupported("buffer size exceeds the device limit".into()));
+        }
         let staging = u.intersects(t::BufferUsages::MAP_READ | t::BufferUsages::MAP_WRITE);
-        let zeros = vec![0u8; size as usize];
+        let mut zeros = Vec::new();
+        zeros.try_reserve_exact(size as usize).map_err(|_| Error::OutOfMemory("buffer initialization".into()))?;
+        zeros.resize(size as usize, 0u8);
         let init = D3D11_SUBRESOURCE_DATA {
             pSysMem: zeros.as_ptr().cast(),
             SysMemPitch: 0,
