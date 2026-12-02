@@ -77,7 +77,7 @@ pub(crate) enum Cmd {
     Dispatch(u32, u32, u32),
     DispatchIndirect(Buffer, u64),
     BeginOcclusionQuery(QuerySet, u32),
-    EndOcclusionQuery(QuerySet),
+    EndOcclusionQuery,
     WriteTimestamp(QuerySet, u32),
     ResolveQuerySet(QuerySet, Range<u32>, Buffer, u64),
     PushDebugGroup(String),
@@ -337,8 +337,8 @@ impl RenderPass<'_> {
         self.enc.cmds.push(Cmd::BeginOcclusionQuery(q, index));
     }
     pub fn end_occlusion_query(&mut self) {
-        let q = self.occlusion.clone().expect("end_occlusion_query in a pass without an occlusion query set");
-        self.enc.cmds.push(Cmd::EndOcclusionQuery(q));
+        assert!(self.occlusion.is_some(), "end_occlusion_query in a pass without an occlusion query set");
+        self.enc.cmds.push(Cmd::EndOcclusionQuery);
     }
     /// Replay bundles; afterwards the pass has no pipeline and no bindings, as in WebGPU.
     pub fn execute_bundles<'b>(&mut self, bundles: impl IntoIterator<Item = &'b RenderBundle>) {
@@ -433,6 +433,7 @@ struct State {
     pass: Option<Pass>,
     compute_timestamps: Option<(QuerySet, Option<u32>)>,
     compute_labelled: bool,
+    active_occlusion: Option<(QuerySet, u32)>,
 }
 
 impl State {
@@ -453,6 +454,7 @@ impl State {
             pass: None,
             compute_timestamps: None,
             compute_labelled: false,
+            active_occlusion: None,
         }
     }
 
@@ -767,11 +769,13 @@ fn run(ctx: &mut Ctx, shared: &Shared, st: &mut State, cmd: Cmd) {
                     ctx.context.DispatchIndirect(args.resource(), offset as u32);
                 }
             }
-            Cmd::BeginOcclusionQuery(set, i) => c.Begin(&set.0.queries[i as usize]),
-            Cmd::EndOcclusionQuery(set) => {
-                // (the query begun last: an occlusion pass runs one at a time)
-                for q in &set.0.queries {
-                    c.End(q);
+            Cmd::BeginOcclusionQuery(set, i) => {
+                c.Begin(&set.0.queries[i as usize]);
+                st.active_occlusion = Some((set, i));
+            }
+            Cmd::EndOcclusionQuery => {
+                if let Some((set, i)) = st.active_occlusion.take() {
+                    c.End(&set.0.queries[i as usize]);
                 }
             }
             Cmd::WriteTimestamp(set, i) => {
