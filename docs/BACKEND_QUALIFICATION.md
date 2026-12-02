@@ -97,3 +97,34 @@ Future release gates: full error-scope behavior, downlevel capability and
 format/limit negotiation, bounded staging and resource caches, platform
 surface/presentation coverage, and physical-device conformance. The public
 API and existing default native behavior are retained throughout.
+
+## Independent API jobs and memory regression checks
+
+Every pull request runs independent jobs for DX11, DX12, Vulkan, desktop
+OpenGL, OpenGL ES, and hosted Metal. Windows uses WARP and Linux uses
+Mesa software renderers; these exercise correctness, not physical GPU speed.
+Vulkan validation errors fail the backend report. Metal runs a device-open
+probe and executes the runtime suite when the hosted device is usable;
+otherwise its summary explicitly states runtime is not qualified. A
+trusted self-hosted Mac labeled `mx-metal` can run strict physical
+qualification from main through Graphics qualification (manual
+`metal_hardware` input or the `MX_METAL_HARDWARE=true` repository variable
+for scheduled runs). Do not run untrusted PR code on that machine.
+
+The memory stress test checks byte-for-byte buffer upload/copy/readback,
+device loss and exact texture/buffer heap slot retirement. The isolated
+test process is sampled at synchronized checkpoints with psutil. PR jobs
+run 256 rounds; scheduled/manual qualification runs 512. Sustained RSS
+growth exceeding 64 MiB after the first half of the workload fails the
+check. This is a conservative regression heuristic, not proof of absence
+of leaks; RSS is not dedicated VRAM, and allocator/driver caching can
+affect the result. Existing hardware VRAM accounting checks remain.
+
+```sh
+python -m pip install psutil==7.2.1
+MX_BACKENDS=vulkan MX_TEST_EXPECT_BACKEND=vulkan python tools/memory_stress.py --rounds 256
+```
+
+The memory script writes its checkpoint series, growth, test return code
+and verdict to `target/mx-memory/report.json`, alongside the complete
+test log. CI uploads these and the API conformance reports even on failure.
