@@ -80,6 +80,12 @@ jobs:
         run: |
           xvfb-run -a cargo test -p mx --test conformance --test openomsi_shaders -- --test-threads=1 --nocapture
           MX_GL_DESKTOP=1 xvfb-run -a cargo test -p mx --test conformance --test openomsi_shaders -- --test-threads=1 --nocapture
+      - name: wgpu-compatible scoped mapping on OpenGL and GLES
+        env:
+          MX_BACKENDS: gl
+        run: |
+          xvfb-run -a cargo test -p wgpu-mx --features custom --test custom_backend mapped_read_subrange_is_correct -- --test-threads=1
+          MX_GL_DESKTOP=1 xvfb-run -a cargo test -p wgpu-mx --features custom --test custom_backend mapped_read_subrange_is_correct -- --test-threads=1
       - name: Android (Vulkan) compiles
         run: |
           rustup target add aarch64-linux-android
