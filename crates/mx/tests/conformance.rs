@@ -401,27 +401,39 @@ fn vulkan_standard_without_native_heap() {
     root_bindings(&g);
     let (_texture, view) = g.solid([37, 89, 173, 255]);
     assert!(view.try_index().is_none());
-    let storage = g.device.create_buffer(&BufferDescriptor {
-        label: None,
-        size: 256,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-    }).unwrap();
+    let storage = g
+        .device
+        .create_buffer(&BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+        })
+        .unwrap();
     let shader = g.shader("@group(0) @binding(0) var<storage, read_write> data: array<u32>; @compute @workgroup_size(1) fn main() { data[0] = 42u; }");
-    let pipeline = g.device.create_compute_pipeline(&ComputePipelineDescriptor {
-        label: None,
-        module: &shader,
-        entry_point: Some("main"),
-        constants: &[],
-    }).unwrap();
+    let pipeline = g
+        .device
+        .create_compute_pipeline(&ComputePipelineDescriptor {
+            label: None,
+            module: &shader,
+            entry_point: Some("main"),
+            constants: &[],
+        })
+        .unwrap();
     let group = g.device.create_bind_group(&BindGroupDescriptor {
         label: None,
-        entries: &[BindGroupEntry { binding: 0, resource: storage.as_entire_binding() }],
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: storage.as_entire_binding(),
+        }],
     });
-    let rb = g.device.create_buffer(&BufferDescriptor {
-        label: None,
-        size: 256,
-        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-    }).unwrap();
+    let rb = g
+        .device
+        .create_buffer(&BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        })
+        .unwrap();
     let mut encoder = g.device.create_command_encoder(None);
     {
         let mut cp = encoder.begin_compute_pass(&Default::default());
