@@ -472,12 +472,7 @@ impl Mx {
     fn draw_profile(&self, s: &Scene, source: &str, draws: u32, heap: bool) -> Vec<u8> {
         use mx::*;
         let d = &self.device;
-        let module = d
-            .create_shader_module(&ShaderModuleDescriptor {
-                label: Some("parity"),
-                source,
-            })
-            .unwrap_or_else(|e| panic!("{e}"));
+        let module = d.create_shader_module(&ShaderModuleDescriptor { label: Some("parity"), source }).unwrap_or_else(|e| panic!("{e}"));
         let blend = match s.blend {
             Blend::Replace => None,
             Blend::Alpha => Some(BlendState::ALPHA_BLENDING),
