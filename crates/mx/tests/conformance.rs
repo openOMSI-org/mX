@@ -2710,7 +2710,11 @@ fn memory_stress_repeated_uploads() {
             drop((textures, sampler));
         }
         g.device.wait(g.queue.submit([])).unwrap();
-        assert_eq!((g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use()), initial, "retired heap slots after round {round}");
+        assert_eq!(
+            (g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use()),
+            initial,
+            "retired heap slots after round {round}"
+        );
         assert!(!g.device.is_lost(), "device lost after round {round}");
         if (round + 1).is_multiple_of(rounds / 8) || round + 1 == rounds {
             eprintln!("MX_MEMORY_CHECKPOINT {}/{}", round + 1, rounds);
