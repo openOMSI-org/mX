@@ -19,20 +19,26 @@ pub enum BindingProfile {
     #[default]
     Standard,
     Bindless,
+    /// Prefer native bindless only when the chosen adapter supports it.
+    Auto,
 }
 
 impl BindingProfile {
     /// Select the effective strategy without attempting native heap access on
     /// a GPU that cannot support it. This does not change the existing device API.
     pub fn resolve(self, native_bindless: bool) -> Self {
-        if native_bindless { self } else { Self::Standard }
+        match self {
+            Self::Standard => Self::Standard,
+            Self::Bindless | Self::Auto if native_bindless => Self::Bindless,
+            Self::Bindless | Self::Auto => Self::Standard,
+        }
     }
 
     /// Choose the shader variant for an already resolved profile. Applications
     /// must also use the corresponding resource binding strategy.
     pub fn shader_source<'a>(self, standard: &'a str, bindless: &'a str) -> &'a str {
         match self {
-            Self::Standard => standard,
+            Self::Standard | Self::Auto => standard,
             Self::Bindless => bindless,
         }
     }
@@ -48,6 +54,8 @@ mod binding_profile_tests {
         assert_eq!(BindingProfile::Standard.resolve(true), BindingProfile::Standard);
         assert_eq!(BindingProfile::Bindless.resolve(false), BindingProfile::Standard);
         assert_eq!(BindingProfile::Bindless.resolve(true), BindingProfile::Bindless);
+        assert_eq!(BindingProfile::Auto.resolve(false), BindingProfile::Standard);
+        assert_eq!(BindingProfile::Auto.resolve(true), BindingProfile::Bindless);
         assert_eq!(BindingProfile::Bindless.resolve(false).shader_source("standard", "heap"), "standard");
         assert_eq!(BindingProfile::Bindless.resolve(true).shader_source("standard", "heap"), "heap");
     }
