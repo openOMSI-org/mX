@@ -173,13 +173,18 @@ impl Instance {
         // SAFETY: a plain query.
         let phys = unsafe { inst.raw.enumerate_physical_devices() }.unwrap_or_default();
         let mut list: Vec<Adapter> = phys.into_iter().filter_map(|p| Adapter::probe(inst, p)).collect();
-        list.sort_by_key(|a| (!a.0.caps.native_heap, match a.0.props.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => 0,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
-            vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
-            vk::PhysicalDeviceType::CPU => 4,
-            _ => 3,
-        }));
+        list.sort_by_key(|a| {
+            (
+                !a.0.caps.native_heap,
+                match a.0.props.device_type {
+                    vk::PhysicalDeviceType::DISCRETE_GPU => 0,
+                    vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
+                    vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
+                    vk::PhysicalDeviceType::CPU => 4,
+                    _ => 3,
+                },
+            )
+        });
         list
     }
 
@@ -336,7 +341,9 @@ impl Adapter {
             .filter(|(v, _)| *v == 0)
             .map(|(_, n)| n)
             .collect();
-            if f12.timeline_semaphore == 0 || dynamic_rendering == 0 || synchronization2 == 0
+            if f12.timeline_semaphore == 0
+                || dynamic_rendering == 0
+                || synchronization2 == 0
                 || (!core13 && !(has_ext(&extensions, khr::dynamic_rendering::NAME) && has_ext(&extensions, khr::synchronization2::NAME)))
             {
                 log::info!("mX: {name} lacks required Vulkan synchronization or rendering features");
@@ -368,8 +375,12 @@ impl Adapter {
             let resources = resources - buffers;
             // (ray queries with the acceleration structures in the heap, `Tlas::index`: every
             // driver with ray queries updates them after binding)
-            let ray_query =
-                native_heap && ray_exts && accel.acceleration_structure != 0 && accel.descriptor_binding_acceleration_structure_update_after_bind != 0 && rq.ray_query != 0 && f12.buffer_device_address != 0;
+            let ray_query = native_heap
+                && ray_exts
+                && accel.acceleration_structure != 0
+                && accel.descriptor_binding_acceleration_structure_update_after_bind != 0
+                && rq.ray_query != 0
+                && f12.buffer_device_address != 0;
             let heap_storage_images = native_heap && f12.descriptor_binding_storage_image_update_after_bind != 0;
             let heap_acceleration_structures = ray_query;
             // (the texture slots: a sampled image per texture binding, a storage image and an
