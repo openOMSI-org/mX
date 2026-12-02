@@ -88,7 +88,7 @@ jobs:
           xvfb-run -a cargo test -p mx --test openomsi_shaders -- --nocapture --test-threads=1
       - name: Memory stress and resource lifetime
         if: ${{ !cancelled() }}
-        run: xvfb-run -a python tools/memory_stress.py --rounds 128
+        run: xvfb-run -a python tools/memory_stress.py --rounds 256
       - name: wgpu API compatibility
         if: matrix.case == 'vulkan'
         run: cargo test -p wgpu-mx --features custom -- --test-threads=1
@@ -150,7 +150,7 @@ jobs:
         run: python tools/backend_matrix.py --case ${{ matrix.case }}
       - name: Memory stress and resource lifetime
         if: ${{ !cancelled() }}
-        run: python tools/memory_stress.py --rounds 128
+        run: python tools/memory_stress.py --rounds 256
       - name: openOMSI shader compilation (cold and warm)
         shell: pwsh
         run: |
@@ -219,7 +219,7 @@ jobs:
         run: python tools/backend_matrix.py --case metal --case metal2
       - name: Metal memory stress
         if: steps.metal.outputs.available == 'true' && !cancelled()
-        run: python tools/memory_stress.py --rounds 128
+        run: python tools/memory_stress.py --rounds 256
       - name: Metal shaders and wgpu parity
         if: steps.metal.outputs.available == 'true'
         run: |
