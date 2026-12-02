@@ -2808,7 +2808,21 @@ fn resource_churn_retires_heap_slots() {
 /// device. Slot accounting is exact; process RSS is sampled by the CI runner.
 #[test]
 fn memory_stress_repeated_uploads() {
-    let g = gpu();
+    memory_stress(&gpu());
+}
+
+#[test]
+fn standard_memory_stress_repeated_uploads() {
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter = Instance::new().default_adapter().expect("a GPU mX can use");
+    let (device, queue, profile) = adapter.request_device_with_profile(&Default::default(), BindingProfile::Standard).unwrap();
+    assert_eq!(profile, BindingProfile::Standard);
+    let g = Gpu { device, queue, _one_at_a_time: guard };
+    memory_stress(&g);
+    eprintln!("mX standard memory stress verified");
+}
+
+fn memory_stress(g: &Gpu) {
     let initial = (g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use());
     let rounds = std::env::var("MX_MEMORY_ROUNDS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16).clamp(8, 4096);
     let data = vec![0x5au8; 1 << 20];
