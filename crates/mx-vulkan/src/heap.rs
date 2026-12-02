@@ -83,6 +83,24 @@ fn set_bindings(storage_images: bool, acceleration_structures: bool) -> Vec<(u32
 }
 
 impl Heap {
+    /// Reserve set number zero for the existing shader ABI, without a
+    /// descriptor pool, descriptor set or any native heap allocation.
+    pub fn empty(device: &ash::Device) -> Result<Self> {
+        let layout = unsafe { device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default(), None) }.map_err(|e| vk_err("empty heap layout", e))?;
+        Ok(Self {
+            pool: vk::DescriptorPool::null(),
+            layout,
+            set: vk::DescriptorSet::null(),
+            textures: Slots::new(0),
+            samplers: Slots::new(0),
+            buffers: Slots::new(0),
+            in_use: 0,
+            buffers_in_use: 0,
+            storage_images: false,
+            acceleration_structures: false,
+        })
+    }
+
     /// The heap with up to `textures` / `samplers` / `buffers` slots: fewer where the driver says a
     /// layout that large is not supported (above `maxPerSetDescriptors` a layout is valid only
     /// where `vkGetDescriptorSetLayoutSupport` says so). `portability`: MoltenVK, whose answer
@@ -344,7 +362,9 @@ impl Heap {
     pub fn destroy(&mut self, device: &ash::Device) {
         // SAFETY: called once, when the device is idle and going away.
         unsafe {
-            device.destroy_descriptor_pool(self.pool, None);
+            if self.pool != vk::DescriptorPool::null() {
+                device.destroy_descriptor_pool(self.pool, None);
+            }
             device.destroy_descriptor_set_layout(self.layout, None);
         }
     }
