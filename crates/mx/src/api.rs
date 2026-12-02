@@ -314,10 +314,7 @@ impl Adapter {
     /// candidates for opting into native bindless acceleration.
     pub fn supports_native_bindless(&self) -> bool {
         let limits = self.limits();
-        self.backend() != t::Backend::Noop
-            && !self.is_bound_tier()
-            && limits.max_bindless_textures > 0
-            && limits.max_bindless_samplers > 0
+        self.backend() != t::Backend::Noop && !self.is_bound_tier() && limits.max_bindless_textures > 0 && limits.max_bindless_samplers > 0
     }
 
     /// Resolve a requested profile before choosing shaders and bind groups.
