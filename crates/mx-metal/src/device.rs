@@ -167,7 +167,20 @@ impl Adapter {
     }
 
     pub fn request_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
-        let limits = self.limits();
+        self.request_device_inner(desc, self.is_bound_tier())
+    }
+
+    /// Use the same conventional binding path as older Metal devices, even on Metal 3.
+    pub fn request_standard_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
+        self.request_device_inner(desc, true)
+    }
+
+    fn request_device_inner(&self, desc: &DeviceDescriptor<'_>, bound: bool) -> Result<(Device, Queue)> {
+        let mut limits = self.limits();
+        if bound {
+            limits.max_bindless_textures = 500_000;
+            limits.max_bindless_buffers = 500_000;
+        }
         let textures = desc.bindless_textures.min(limits.max_bindless_textures);
         let samplers = desc.bindless_samplers.min(limits.max_bindless_samplers);
         let buffers = desc.bindless_buffers.min(limits.max_bindless_buffers).max(1);
@@ -178,7 +191,7 @@ impl Adapter {
         if let Some(l) = desc.label {
             queue.setLabel(Some(&crate::ns(l)));
         }
-        let heap = Heap::new(&self.raw, textures, samplers, buffers)?;
+        let heap = Heap::new(&self.raw, textures, samplers, buffers, bound)?;
         if let Some(set) = heap.residency_set() {
             // (the heap's textures stay resident for everything this queue runs)
             queue.addResidencySet(set);
@@ -205,10 +218,10 @@ impl Adapter {
             .capped(desc.limits.as_ref()),
             bc: self.supports_bc(),
             timestamp_period: crate::query::measure_timestamp_period(&self.raw),
-            bound: self.is_bound_tier(),
+            bound,
         });
         if shared.bound {
-            log::info!("mX: {} has no Metal 3; running on the bound tier", shared.info.name);
+            log::info!("mX: {} running on the conventional bound tier", shared.info.name);
         }
         Ok((Device { shared: shared.clone() }, Queue { shared }))
     }
