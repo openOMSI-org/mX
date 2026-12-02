@@ -189,6 +189,7 @@ pub fn binding_map(m: &Module) -> spv::BindingMap {
 const OP_CAPABILITY: u32 = 17;
 const OP_TYPE_RUNTIME_ARRAY: u32 = 29;
 const OP_TYPE_POINTER: u32 = 32;
+const OP_VARIABLE: u32 = 59;
 const STORAGE_UNIFORM_CONSTANT: u32 = 0;
 const STORAGE_STORAGE_BUFFER: u32 = 12;
 const CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY: u32 = 5302;
@@ -199,6 +200,7 @@ const CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY: u32 = 5302;
 /// and sampler arrays (`UniformConstant`) and for the buffer heap (`StorageBuffer`).
 fn declare_runtime_descriptor_arrays(words: &mut Vec<u32>) {
     let mut runtime_arrays = Vec::new();
+    let mut descriptor_array_pointers = Vec::new();
     let mut needed = false;
     let mut i = 5;
     while i < words.len() {
@@ -209,7 +211,13 @@ fn declare_runtime_descriptor_arrays(words: &mut Vec<u32>) {
         match op {
             OP_CAPABILITY if words[i + 1] == CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY => return,
             OP_TYPE_RUNTIME_ARRAY => runtime_arrays.push(words[i + 1]),
-            OP_TYPE_POINTER if matches!(words[i + 2], STORAGE_UNIFORM_CONSTANT | STORAGE_STORAGE_BUFFER) && runtime_arrays.contains(&words[i + 3]) => needed = true,
+            OP_TYPE_POINTER if matches!(words[i + 2], STORAGE_UNIFORM_CONSTANT | STORAGE_STORAGE_BUFFER) && runtime_arrays.contains(&words[i + 3]) => {
+                descriptor_array_pointers.push(words[i + 1]);
+            }
+            // A pointer used to access the ordinary runtime array inside an SSBO
+            // is not a descriptor array. Only a global variable of this pointer
+            // type needs the RuntimeDescriptorArray capability.
+            OP_VARIABLE if descriptor_array_pointers.contains(&words[i + 1]) => needed = true,
             _ => {}
         }
         i += len;
@@ -257,8 +265,6 @@ pub fn write(m: &Module, stage: naga::ShaderStage, entry: Option<&str>, constant
         entry_point: name.clone(),
     };
     let mut words = spv::write_vec(&module, &info, &spv_options, Some(&pipeline)).map_err(|e| backend_err(e.to_string()))?;
-    declare_runtime_descriptor_arrays(&mut words);
-
     let (ep_index, ep) = module
         .entry_points
         .iter()
@@ -267,6 +273,9 @@ pub fn write(m: &Module, stage: naga::ShaderStage, entry: Option<&str>, constant
         .ok_or_else(|| backend_err("entry point lost".into()))?;
     let ep_info = info.get_entry_point(ep_index);
     let heap_bindings_used = crate::heap_used(&module, |h| !ep_info[h].is_empty());
+    if heap_bindings_used != 0 {
+        declare_runtime_descriptor_arrays(&mut words);
+    }
     let uses_immediates = module.global_variables.iter().any(|(h, v)| v.space == naga::AddressSpace::Immediate && !ep_info[h].is_empty());
     Ok(Output {
         words,
@@ -282,6 +291,24 @@ pub fn write(m: &Module, stage: naga::ShaderStage, entry: Option<&str>, constant
 mod tests {
     use super::*;
     use crate::RootKind;
+
+    #[test]
+    fn conventional_runtime_storage_array_needs_no_descriptor_indexing() {
+        let m = Module::from_wgsl(
+            "standard storage",
+            "@group(0) @binding(0) var<storage, read_write> data: array<u32>; @compute @workgroup_size(1) fn main() { data[0] = 42u; }",
+        )
+        .unwrap();
+        let out = write(&m, naga::ShaderStage::Compute, None, &[], &Options::default()).unwrap();
+        let mut i = 5;
+        while i < out.words.len() {
+            let op = out.words[i] & 0xffff;
+            assert!(op != OP_CAPABILITY || out.words[i + 1] != CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY);
+            i += (out.words[i] >> 16) as usize;
+        }
+        assert_eq!(out.heap_bindings_used, 0);
+        validate(&out.words, "vulkan1.2");
+    }
 
     /// Run `spirv-val` on the words, where it is installed. Under Vulkan rules first; naga
     /// (as used by wgpu) still puts explicit layouts on types it shares between buffers and
