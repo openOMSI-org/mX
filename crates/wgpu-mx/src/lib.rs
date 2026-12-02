@@ -958,7 +958,13 @@ impl Queue {
             .collect();
         let i = self.inner.queue.submit(raw);
         *self.inner.last_submission.lock() = i;
-        self.inner.maps.lock().extend(maps.into_iter().map(|(buffer, range, mode, callback)| PendingMap { buffer, until: i, range, mode, callback }));
+        self.inner.maps.lock().extend(maps.into_iter().map(|(buffer, range, mode, callback)| PendingMap {
+            buffer,
+            until: i,
+            range,
+            mode,
+            callback,
+        }));
         self.inner.progress();
         SubmissionIndex(i.0)
     }
