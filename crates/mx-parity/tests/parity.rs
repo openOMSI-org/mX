@@ -167,6 +167,10 @@ impl Wgpu {
     }
 
     fn draw(&self, s: &Scene) -> Vec<u8> {
+        self.draw_repeated(s, 1)
+    }
+
+    fn draw_repeated(&self, s: &Scene, draws: u32) -> Vec<u8> {
         let d = &self.device;
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
@@ -369,10 +373,12 @@ impl Wgpu {
             if let Some(b) = &vbuf {
                 rp.set_vertex_buffer(0, b.slice(..));
             }
-            if let Some(bg) = &bind_group {
-                rp.set_bind_group(0, bg, &[]);
+            for _ in 0..draws {
+                if let Some(bg) = &bind_group {
+                    rp.set_bind_group(0, bg, &[]);
+                }
+                rp.draw(0..s.vertices, 0..s.instances);
             }
-            rp.draw(0..s.vertices, 0..s.instances);
         }
         enc.copy_texture_to_buffer(
             color.as_image_copy(),
@@ -460,12 +466,16 @@ fn mx_gpu() -> Mx {
 
 impl Mx {
     fn draw(&self, s: &Scene) -> Vec<u8> {
+        self.draw_profile(s, &s.wgsl, 1, false)
+    }
+
+    fn draw_profile(&self, s: &Scene, source: &str, draws: u32, heap: bool) -> Vec<u8> {
         use mx::*;
         let d = &self.device;
         let module = d
             .create_shader_module(&ShaderModuleDescriptor {
                 label: Some("parity"),
-                source: &s.wgsl,
+                source,
             })
             .unwrap_or_else(|e| panic!("{e}"));
         let blend = match s.blend {
@@ -670,10 +680,16 @@ impl Mx {
             if let Some(b) = &vbuf {
                 rp.set_vertex_buffer(0, b, 0);
             }
-            if let Some((bg, ..)) = &bind_group {
-                rp.set_bind_group(0, bg);
+            for _ in 0..draws {
+                if let Some((bg, _, view, sampler)) = &bind_group {
+                    if heap {
+                        rp.set_immediates(0, bytemuck::cast_slice(&[view.index(), sampler.index()]));
+                    } else {
+                        rp.set_bind_group(0, bg);
+                    }
+                }
+                rp.draw(0..s.vertices, 0..s.instances);
             }
-            rp.draw(0..s.vertices, 0..s.instances);
         }
         enc.copy_texture_to_buffer(
             TexelCopyTextureInfo {
@@ -1049,4 +1065,59 @@ fn half(x: f32) -> u16 {
         return sign;
     }
     sign | ((exp as u16) << 10) | ((b >> 13) & 0x3FF) as u16
+}
+
+/// A repeatable, game-independent end-to-end workload. Timing includes pipeline
+/// creation, resource setup, recording, execution and readback; it is not GPU FPS.
+#[test]
+#[ignore = "manual or scheduled synthetic benchmark"]
+fn synthetic_binding_benchmark() {
+    let standard = format!(
+        "{FULLSCREEN_VS}
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var s: sampler;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(t, s, i.uv); }}"
+    );
+    let heap = format!(
+        "{FULLSCREEN_VS}
+struct Draw {{ tex: u32, smp: u32 }}
+var<immediate> draw: Draw;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(mx_tex2d[draw.tex], mx_samplers[draw.smp], i.uv); }}"
+    );
+    let scene = Scene {
+        wgsl: standard,
+        fmt: Fmt::Rgba8,
+        blend: Blend::Replace,
+        samples: 1,
+        depth: false,
+        vertices: 3,
+        instances: 1,
+        texture: Some(pattern(64)),
+        vertex: None,
+    };
+    let (w, m) = (wgpu_gpu(), mx_gpu());
+    let reference = w.draw(&scene);
+    same("standard warmup", 4, &reference, &m.draw(&scene));
+    same("heap warmup", 4, &reference, &m.draw_profile(&scene, &heap, 1, true));
+    for draws in [10, 100, 1000] {
+        let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+        for round in 0..5 {
+            // Rotate order to reduce warm-cache and thermal bias.
+            for i in 0..3 {
+                let path = (i + round) % 3;
+                let start = std::time::Instant::now();
+                let pixels = match path {
+                    0 => w.draw_repeated(&scene, draws),
+                    1 => m.draw_profile(&scene, &scene.wgsl, draws, false),
+                    _ => m.draw_profile(&scene, &heap, draws, true),
+                };
+                samples[path].push(start.elapsed().as_secs_f64() * 1000.0);
+                same("benchmark output", 4, &reference, &pixels);
+            }
+        }
+        for (name, mut values) in ["wgpu", "standard", "heap"].into_iter().zip(samples) {
+            values.sort_by(f64::total_cmp);
+            println!("MX_BENCH draws={draws} path={name} median_ms={:.3} min_ms={:.3} max_ms={:.3}", values[2], values[0], values[4]);
+        }
+    }
 }
