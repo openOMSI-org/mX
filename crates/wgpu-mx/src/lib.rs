@@ -464,6 +464,8 @@ fn limits(l: &mx::Limits) -> Limits {
 struct PendingMap {
     buffer: Buffer,
     until: mx::SubmissionIndex,
+    range: Range<u64>,
+    mode: MapMode,
     callback: MapCallback,
 }
 
@@ -513,7 +515,29 @@ impl DeviceInner {
             ready
         };
         for m in ready {
-            m.buffer.inner.map.lock().mapped = true;
+            let raw = &m.buffer.inner.mx;
+            let staging = if raw.backend() == mx::Backend::Gl {
+                if m.mode == MapMode::Read {
+                    match raw.map_read_now(m.range.clone(), |bytes| bytes.to_vec()) {
+                        Ok(bytes) => Some(bytes),
+                        Err(_) => {
+                            (m.callback)(Err(BufferAsyncError));
+                            continue;
+                        }
+                    }
+                } else {
+                    Some(vec![0; (m.range.end - m.range.start) as usize])
+                }
+            } else {
+                None
+            };
+            {
+                let mut map = m.buffer.inner.map.lock();
+                map.mapped = true;
+                map.staging = staging;
+                map.staging_offset = m.range.start;
+                map.write_staging = m.mode == MapMode::Write;
+            }
             (m.callback)(Ok(()));
         }
         let done: Vec<Callback> = {
@@ -789,7 +813,9 @@ impl Device {
         let mappable = desc.usage.intersects(BufferUsages::MAP_READ | BufferUsages::MAP_WRITE);
         let map = MapState {
             mapped: desc.mapped_at_creation,
-            staging: (desc.mapped_at_creation && !mappable).then(|| vec![0u8; desc.size as usize]),
+            staging: (desc.mapped_at_creation && (!mappable || self.inner.mx.backend() == mx::Backend::Gl)).then(|| vec![0u8; desc.size as usize]),
+            staging_offset: 0,
+            write_staging: desc.mapped_at_creation,
         };
         Buffer {
             inner: Arc::new(BufferInner {
@@ -954,6 +980,8 @@ struct MapState {
     mapped: bool,
     /// The bytes of a buffer mapped at creation that the CPU cannot reach (written on unmap).
     staging: Option<Vec<u8>>,
+    staging_offset: u64,
+    write_staging: bool,
 }
 
 struct BufferInner {
@@ -1008,9 +1036,10 @@ impl Buffer {
         }
     }
 
-    pub fn map_async<S: RangeBounds<BufferAddress>>(&self, mode: MapMode, _bounds: S, callback: impl FnOnce(Result<(), BufferAsyncError>) + Send + 'static) {
+    pub fn map_async<S: RangeBounds<BufferAddress>>(&self, mode: MapMode, bounds: S, callback: impl FnOnce(Result<(), BufferAsyncError>) + Send + 'static) {
         let needed = if mode == MapMode::Read { BufferUsages::MAP_READ } else { BufferUsages::MAP_WRITE };
-        if !self.inner.usage.contains(needed) {
+        let range = range_of(bounds, self.inner.size);
+        if !self.inner.usage.contains(needed) || range.start > range.end || range.end > self.inner.size {
             callback(Err(BufferAsyncError));
             return;
         }
@@ -1018,6 +1047,8 @@ impl Buffer {
         self.inner.device.maps.lock().push(PendingMap {
             buffer: self.clone(),
             until,
+            range,
+            mode,
             callback: Box::new(callback),
         });
     }
@@ -1026,13 +1057,19 @@ impl Buffer {
         let mut m = self.inner.map.lock();
         assert!(m.mapped, "wgpu-mx: get_mapped_range on a buffer that is not mapped");
         let len = (r.end - r.start) as usize;
+        let offset = m.staging_offset;
+        let mut start = r.start;
         let base = match &mut m.staging {
-            Some(v) => NonNull::new(v.as_mut_ptr()).unwrap(),
+            Some(v) => {
+                assert!(r.start >= offset && r.end <= offset + v.len() as u64, "mX: range outside staged mapping");
+                start -= offset;
+                NonNull::new(v.as_mut_ptr()).unwrap()
+            }
             // SAFETY: the buffer is mapped, so no submitted work uses it.
             None => unsafe { self.inner.mx.mapped_ptr() },
         };
         // SAFETY: in range of the buffer (checked by the caller's slice).
-        (unsafe { base.add(r.start as usize) }, len)
+        (unsafe { base.add(start as usize) }, len)
     }
 
     pub fn get_mapped_range<S: RangeBounds<BufferAddress>>(&self, bounds: S) -> BufferView {
@@ -1046,13 +1083,13 @@ impl Buffer {
     }
 
     pub fn unmap(&self) {
-        let staged = {
+        let (staged, offset, write) = {
             let mut m = self.inner.map.lock();
             m.mapped = false;
-            m.staging.take()
+            (m.staging.take(), m.staging_offset, m.write_staging)
         };
-        if let Some(bytes) = staged {
-            let _ = self.inner.device.queue.write_buffer(&self.inner.mx, 0, &bytes);
+        if let (Some(bytes), true) = (staged, write) {
+            let _ = self.inner.device.queue.write_buffer(&self.inner.mx, offset, &bytes);
         }
     }
 }
