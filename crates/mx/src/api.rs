@@ -309,6 +309,24 @@ impl Adapter {
     pub fn is_bound_tier(&self) -> bool {
         on!(Adapter, self, a => a.is_bound_tier())
     }
+    /// Whether native heap-based material shaders are supported. Bound-tier
+    /// adapters can still run the existing lowered heap API, but are not
+    /// candidates for opting into native bindless acceleration.
+    pub fn supports_native_bindless(&self) -> bool {
+        let limits = self.limits();
+        self.backend() != t::Backend::Noop
+            && !self.is_bound_tier()
+            && limits.max_bindless_textures > 0
+            && limits.max_bindless_samplers > 0
+    }
+
+    /// Resolve a requested profile before choosing shaders and bind groups.
+    /// This is additive: existing native mX and wgpu-compatible callers retain
+    /// their current behavior until they explicitly adopt this policy.
+    pub fn binding_profile(&self, requested: t::BindingProfile) -> t::BindingProfile {
+        requested.resolve(self.supports_native_bindless())
+    }
+
     pub fn supports_indirect_count(&self) -> bool {
         on!(Adapter, self, a => a.supports_indirect_count())
     }
