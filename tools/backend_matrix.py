@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -85,7 +86,10 @@ def main():
         # libtest can interleave the adapter diagnostic between the test name and 'ok'.
         validation_errors = "mX Vulkan validation error" in data
         memory_executed = "test memory_stress_repeated_uploads ..." in data and code == 0
-        success = (code == 0 and parity and memory_executed
+        profiles = {requested: effective for requested, effective in re.findall(r"mX profile verified: requested=(\w+) effective=(\w+)", data)}
+        expected_accel = "Bindless" if case in {"dx12", "vulkan", "metal"} else "Standard"
+        profiles_ok = profiles == {"Standard": "Standard", "Auto": expected_accel, "Bindless": expected_accel}
+        success = (code == 0 and parity and memory_executed and profiles_ok
                    and "mX conformance adapter:" in data and not validation_errors)
         result = {
             "case": case, "backend": backend, "passed": success,
@@ -93,6 +97,10 @@ def main():
             "hardware_required": args.hardware,
             "native_bindless_required": args.native_bindless,
             "pixel_parity_executed": parity,
+            "profiles": profiles,
+            "profile_validation_passed": profiles_ok,
+            "native_bindless_executed": profiles.get("Bindless") == "Bindless",
+            "bindless_fallback_executed": profiles.get("Bindless") == "Standard",
             "memory_stress_executed": memory_executed,
             "validation_errors": validation_errors,
             "capability_skips": [line.strip() for line in data.splitlines()
