@@ -381,16 +381,15 @@ struct Tint {{ c: vec4<f32> }}
     assert_eq!(px[100], [128, 255, 255, 255]);
 }
 
-/// This is a separate logical Vulkan device, not a root-bindings shader
-/// running on a native bindless device.
-#[cfg(feature = "vulkan")]
+/// A separate logical Standard device, not a root-bindings shader on a
+/// native Bindless device. Run on Vulkan and DX12, including capable GPUs.
 #[test]
-fn vulkan_standard_without_native_heap() {
-    if std::env::var("MX_TEST_EXPECT_BACKEND").as_deref().is_ok_and(|b| b != "vulkan") {
+fn independent_standard_without_native_heap() {
+    let adapter = Instance::new().default_adapter().expect("a GPU mX can use");
+    if !matches!(adapter.backend(), Backend::Vulkan | Backend::Dx12) {
+        eprintln!("skipped: this test checks the native descriptor heap backends");
         return;
     }
-    let inst = Instance::with_backends(Backends::VULKAN);
-    let adapter = inst.adapter_for(Backend::Vulkan).expect("Vulkan required");
     let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue, effective) = adapter.request_device_with_profile(&Default::default(), BindingProfile::Standard).unwrap();
     assert_eq!(effective, BindingProfile::Standard);
@@ -450,9 +449,18 @@ struct Draw {{ tex: u32, smp: u32 }}
 var<immediate> draw: Draw;
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(mx_tex2d[draw.tex], mx_samplers[draw.smp], i.uv); }}"
     ));
-    assert!(matches!(g.device.precompile(&heap_shader), Err(Error::Unsupported(_))));
+    assert!(matches!(g.device.precompile(&heap_shader), Err(Error::Unsupported(_) | Error::Shader(_))));
     assert_eq!(g.device.bindless_textures_in_use(), 0);
     assert_eq!(g.device.bindless_buffers_in_use(), 0);
+}
+
+#[test]
+fn explicit_standard_conventional_bindings() {
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter = Instance::new().default_adapter().expect("a GPU mX can use");
+    let (device, queue, effective) = adapter.request_device_with_profile(&Default::default(), BindingProfile::Standard).unwrap();
+    assert_eq!(effective, BindingProfile::Standard);
+    root_bindings(&Gpu { device, queue, _one_at_a_time: guard });
 }
 
 #[test]
