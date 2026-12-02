@@ -45,9 +45,15 @@ fn gpu() -> Gpu {
             adapter.info()
         );
     }
+    assert_eq!(adapter.binding_profile(BindingProfile::Standard), BindingProfile::Standard);
+    let effective = adapter.binding_profile(BindingProfile::Bindless);
+    assert_eq!(effective == BindingProfile::Bindless, adapter.supports_native_bindless());
+    if adapter.is_bound_tier() {
+        assert_eq!(effective, BindingProfile::Standard);
+    }
     if let Ok(expected) = std::env::var("MX_TEST_EXPECT_TIER") {
         assert_eq!(
-            if adapter.is_bound_tier() { "bound" } else { "bindless" },
+            if adapter.supports_native_bindless() { "bindless" } else { "bound" },
             expected,
             "conformance must run on the requested binding tier"
         );
