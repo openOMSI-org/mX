@@ -230,6 +230,9 @@ impl Buffer {
         let shared = &self.0.shared;
         let size = desc.resolve(self.size(), self.usage(), &shared.limits);
         assert!(!(desc.writable && self.0.track.fixed), "a writable buffer view needs a buffer without MAP_READ / MAP_WRITE");
+        if !shared.native_heap {
+            return Err(Error::Unsupported("indexed buffer views require native Bindless; use a conventional BufferBinding".into()));
+        }
         let slot = shared.heap.lock().alloc_buffer(self, desc.writable)?;
         let (first, n) = (desc.offset / 4, (size / 4) as u32);
         let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -529,16 +532,16 @@ impl Texture {
             && let Some(f) = srv_format
         {
             let d = v.srv(f);
-            let slot = shared.heap.lock().alloc_texture()?;
             let staging = cpu.view.alloc(device)?;
-            // SAFETY: descriptors of a live texture written into a fresh heap slot and a CPU
-            // descriptor nobody else holds.
-            unsafe {
-                device.CreateShaderResourceView(&tex.raw, Some(&d), shared.views.view_cpu(slot));
-                device.CreateShaderResourceView(&tex.raw, Some(&d), staging.handle());
-            }
-            view.slot = Some(slot);
+            // SAFETY: descriptors of a live texture written into an owned CPU descriptor.
+            unsafe { device.CreateShaderResourceView(&tex.raw, Some(&d), staging.handle()) };
             view.srv = Some(staging);
+            if shared.native_heap {
+                let slot = shared.heap.lock().alloc_texture()?;
+                // SAFETY: the native heap slot is fresh or retired.
+                unsafe { device.CreateShaderResourceView(&tex.raw, Some(&d), shared.views.view_cpu(slot)) };
+                view.slot = Some(slot);
+            }
         }
         // (not for a view in a format no UAV may have - the sRGB view of a storage texture,
         // sampled only: Direct3D 12 removed the device on that UAV with INVALID_CALL, which
@@ -552,7 +555,7 @@ impl Texture {
             // SAFETY: as above.
             unsafe { device.CreateUnorderedAccessView(&tex.raw, None, Some(&d), c.handle()) };
             view.uav = Some(c);
-            if heap_storage {
+            if heap_storage && shared.native_heap {
                 // (a storage texture in the heap: the UAV at its slot's place among the storage
                 // views; a texture without TEXTURE_BINDING takes a slot for it alone)
                 let mut heap = shared.heap.lock();
@@ -1213,7 +1216,9 @@ impl Device {
                     }
                     BindingResource::TextureView(v) => Bound::Texture(v.clone()),
                     BindingResource::Sampler(s) => {
-                        samplers.push((e.binding, s.index()));
+                        if shared.native_heap {
+                            samplers.push((e.binding, s.index()));
+                        }
                         Bound::Sampler { _keep: s.clone() }
                     }
                     BindingResource::AccelerationStructure(a) => {
