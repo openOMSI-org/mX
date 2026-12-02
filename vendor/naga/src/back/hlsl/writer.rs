@@ -1254,12 +1254,16 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
         // mX: below shader model 5.1 (Direct3D 11) there is no sampler heap: a sampler is a
         // register of its own (see MX_PATCHES.md).
-        if self.options.shader_model < ShaderModel::V5_1 {
+        if self.options.shader_model < ShaderModel::V5_1 || self.options.direct_samplers {
             if let TypeInner::Sampler { comparison } = module.types[global.ty].inner {
                 let bt = self.options.resolve_resource_binding(&binding).unwrap();
                 let name = &self.names[&NameKey::GlobalVariable(handle)];
                 let ty = if comparison { "SamplerComparisonState" } else { "SamplerState" };
-                writeln!(self.out, "{ty} {name} : register(s{});", bt.register)?;
+                if self.options.shader_model < ShaderModel::V5_1 {
+                    writeln!(self.out, "{ty} {name} : register(s{});", bt.register)?;
+                } else {
+                    writeln!(self.out, "{ty} {name} : register(s{}, space{});", bt.register, bt.space)?;
+                }
                 return Ok(());
             }
         }
