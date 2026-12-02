@@ -423,7 +423,10 @@ impl Adapter {
         if !missing.is_empty() {
             return Err(RequestDeviceError(format!("features mX does not have: {missing:?}")));
         }
-        let descriptor = mx::DeviceDescriptor { label: desc.label, ..Default::default() };
+        let descriptor = mx::DeviceDescriptor {
+            label: desc.label,
+            ..Default::default()
+        };
         let opened = if self.standard {
             self.inner.request_device_with_profile(&descriptor, mx::BindingProfile::Standard).map(|(d, q, _)| (d, q))
         } else {
