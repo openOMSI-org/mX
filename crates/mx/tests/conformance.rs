@@ -44,6 +44,10 @@ fn gpu() -> Gpu {
     assert_eq!(adapter.binding_profile(BindingProfile::Standard), BindingProfile::Standard);
     let effective = adapter.binding_profile(BindingProfile::Bindless);
     assert_eq!(effective == BindingProfile::Bindless, adapter.supports_native_bindless());
+    assert_eq!(adapter.binding_profile(BindingProfile::Auto), effective);
+    if matches!(adapter.backend(), Backend::Dx11 | Backend::Gl) {
+        assert_eq!(effective, BindingProfile::Standard);
+    }
     if adapter.is_bound_tier() {
         assert_eq!(effective, BindingProfile::Standard);
     }
@@ -53,6 +57,12 @@ fn gpu() -> Gpu {
             expected,
             "conformance must run on the requested binding tier"
         );
+    }
+    if adapter.backend() == Backend::Gl {
+        if let Ok(expected) = std::env::var("MX_GL_API") {
+            let es = adapter.info().driver.contains("OpenGL ES");
+            assert_eq!(es, expected == "es", "unexpected GL API: {:?}", adapter.info());
+        }
     }
     eprintln!("mX conformance adapter: {:?}, bound tier: {}", adapter.info(), adapter.is_bound_tier());
     let (device, queue) = adapter
