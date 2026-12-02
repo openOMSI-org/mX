@@ -25,9 +25,9 @@ pub(crate) struct RangeViews {
 }
 
 pub(crate) struct BufferInner {
-    /// The buffer itself (`None`: a buffer that is only a uniform buffer, `cb` alone).
+    /// Ordinary buffer storage, including the source of uniform-buffer mirrors.
     pub raw: Option<ID3D11Buffer>,
-    /// The constant buffer where `UNIFORM` usage comes with others (Direct3D 11 takes
+    /// The constant-buffer mirror for `UNIFORM` usage (Direct3D 11 takes
     /// constant buffers alone): a copy of `raw` refreshed before each draw that reads it.
     pub cb: Option<ID3D11Buffer>,
     /// A staging buffer (`MAP_READ` / `MAP_WRITE`): mapped by the CPU, a copy source or
@@ -823,7 +823,7 @@ impl Device {
                 bind |= D3D11_BIND_UNORDERED_ACCESS.0;
                 misc |= D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS.0;
             }
-            let raw = if bind != 0 || misc != 0 || !u.contains(t::BufferUsages::UNIFORM) {
+            let raw = {
                 let d = D3D11_BUFFER_DESC {
                     ByteWidth: size as u32,
                     Usage: D3D11_USAGE_DEFAULT,
@@ -833,8 +833,6 @@ impl Device {
                     StructureByteStride: 0,
                 };
                 Some(make(&d, "buffer")?)
-            } else {
-                None
             };
             let cb = if u.contains(t::BufferUsages::UNIFORM) {
                 let d = D3D11_BUFFER_DESC {
@@ -1053,10 +1051,12 @@ pub(crate) fn write_buffer(ctx: &Ctx, buffer: &Buffer, offset: u64, data: &[u8])
         bottom: 1,
         back: 1,
     };
-    for r in [b.raw.as_ref(), b.cb.as_ref()].into_iter().flatten() {
-        // SAFETY: a range inside the buffer; constant buffers take partial updates through
-        // `UpdateSubresource1` (Direct3D 11.1).
-        unsafe { ctx.context.UpdateSubresource1(r, 0, Some(&bx), data.as_ptr().cast(), 0, 0, 0) };
+    // Update ordinary buffer storage, not the constant-buffer mirror.
+    // Partial constant-buffer updates are optional on D3D11 drivers.
+    // The mirror is refreshed by a whole GPU copy before binding.
+    if let Some(raw) = &b.raw {
+        // SAFETY: the caller supplied a range inside ordinary buffer storage.
+        unsafe { ctx.context.UpdateSubresource(raw, 0, Some(&bx), data.as_ptr().cast(), 0, 0) };
     }
 }
 
