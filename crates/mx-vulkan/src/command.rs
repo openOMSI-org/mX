@@ -832,7 +832,9 @@ fn bind_pipeline(enc: &mut CommandEncoder, p: &PipelineInner) {
     // SAFETY: live pipeline and layout; set 0 is the heap layout of every pipeline layout.
     unsafe {
         enc.shared.raw.cmd_bind_pipeline(enc.raw, p.bind_point, p.raw);
-        enc.shared.raw.cmd_bind_descriptor_sets(enc.raw, p.bind_point, p.layout, 0, &[heap], &[]);
+        if heap != vk::DescriptorSet::null() {
+            enc.shared.raw.cmd_bind_descriptor_sets(enc.raw, p.bind_point, p.layout, 0, &[heap], &[]);
+        }
     }
 }
 
