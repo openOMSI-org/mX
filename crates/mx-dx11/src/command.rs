@@ -748,9 +748,15 @@ fn run(ctx: &mut Ctx, shared: &Shared, st: &mut State, cmd: Cmd) {
                 }
             }
             Cmd::DrawIndirect(args, offset, indexed) => {
-                // (the first vertex and instance are in the arguments, which the CPU does not
-                // see: shaders reading `vertex_index` count from 0 here)
-                if flush_render(ctx, shared, st, 0, 0) {
+                // SM5 exposes vertex/instance IDs relative to the draw. Naga's
+                // special constants restore WGSL's first vertex/instance semantics.
+                // Until there is a GPU-side argument path, read those fields before
+                // the native indirect call. This is a correctness fallback and can stall.
+                let size = if indexed { 20 } else { 16 };
+                let bytes = read_buffer(ctx, shared, &args, offset, size);
+                let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four argument bytes"));
+                let (first_vertex, first_instance) = if indexed { (word(12) as i32, word(16)) } else { (word(8) as i32, word(12)) };
+                if flush_render(ctx, shared, st, first_vertex, first_instance) {
                     let r = args.resource();
                     if indexed {
                         ctx.context.DrawIndexedInstancedIndirect(r, offset as u32);
