@@ -58,11 +58,9 @@ fn gpu() -> Gpu {
             "conformance must run on the requested binding tier"
         );
     }
-    if adapter.backend() == Backend::Gl {
-        if let Ok(expected) = std::env::var("MX_GL_API") {
-            let es = adapter.info().driver.contains("OpenGL ES");
-            assert_eq!(es, expected == "es", "unexpected GL API: {:?}", adapter.info());
-        }
+    if adapter.backend() == Backend::Gl && let Ok(expected) = std::env::var("MX_GL_API") {
+        let es = adapter.info().driver.contains("OpenGL ES");
+        assert_eq!(es, expected == "es", "unexpected GL API: {:?}", adapter.info());
     }
     eprintln!("mX conformance adapter: {:?}, bound tier: {}", adapter.info(), adapter.is_bound_tier());
     let (device, queue) = adapter
@@ -2733,6 +2731,18 @@ fn memory_stress_repeated_uploads() {
             }
         }
     }
+}
+
+#[cfg(feature = "noop")]
+#[test]
+fn noop_is_opt_in_and_never_bindless() {
+    assert!(!Backends::ALL.contains(Backends::NOOP));
+    let adapter = Instance::with_backends(Backends::NOOP).adapter_for(Backend::Noop).unwrap();
+    assert!(!adapter.supports_native_bindless());
+    assert_eq!(adapter.binding_profile(BindingProfile::Bindless), BindingProfile::Standard);
+    assert_eq!(adapter.binding_profile(BindingProfile::Auto), BindingProfile::Standard);
+    let (device, queue) = adapter.request_device(&Default::default()).unwrap();
+    device.wait(queue.submit([])).unwrap();
 }
 
 #[cfg(target_vendor = "apple")]
