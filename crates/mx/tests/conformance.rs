@@ -2676,6 +2676,11 @@ fn memory_stress_repeated_uploads() {
     let initial = (g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use());
     let rounds = std::env::var("MX_MEMORY_ROUNDS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16).clamp(8, 4096);
     let data = vec![0x5au8; 1 << 20];
+    let usage = if g.device.limits().max_bindless_buffers > 0 {
+        BufferUsages::COPY_SRC | BufferUsages::COPY_DST | BufferUsages::STORAGE
+    } else {
+        BufferUsages::COPY_SRC | BufferUsages::COPY_DST
+    };
     for round in 0..rounds {
         {
             let src = g
@@ -2683,7 +2688,7 @@ fn memory_stress_repeated_uploads() {
                 .create_buffer(&BufferDescriptor {
                     label: Some("stress upload"),
                     size: data.len() as u64,
-                    usage: BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+                    usage,
                 })
                 .unwrap();
             let dst = g
@@ -2706,7 +2711,8 @@ fn memory_stress_repeated_uploads() {
         }
         g.device.wait(g.queue.submit([])).unwrap();
         assert_eq!((g.device.bindless_textures_in_use(), g.device.bindless_buffers_in_use()), initial, "retired heap slots after round {round}");
-        if (round + 1) % (rounds / 8) == 0 || round + 1 == rounds {
+        assert!(!g.device.is_lost(), "device lost after round {round}");
+        if (round + 1).is_multiple_of(rounds / 8) || round + 1 == rounds {
             eprintln!("MX_MEMORY_CHECKPOINT {}/{}", round + 1, rounds);
             if std::env::var_os("MX_MEMORY_SAMPLE").is_some() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
