@@ -142,6 +142,9 @@ impl Device {
         let storage_bits: u64 = (mx_shader::heap::FIRST_STORAGE_TEXTURE..=mx_shader::heap::LAST_STORAGE_TEXTURE).fold(0, |b, i| b | 1 << i);
         let uses_storage = out.heap_bindings_used & storage_bits != 0;
         let caps = &self.shared.caps;
+        if !caps.native_heap && out.heap_bindings_used != 0 {
+            return Err(Error::Unsupported(format!("{}: heap shaders require a native Bindless device", m.0.module.label)));
+        }
         if uses_storage && !caps.heap_storage_images {
             return Err(Error::Unsupported(format!(
                 "{}: storage textures in the bindless heap (descriptorBindingStorageImageUpdateAfterBind)",
