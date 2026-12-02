@@ -47,8 +47,8 @@ jobs:
         run: |
           status=0
           MX_BACKENDS=vulkan MX_TEST_EXPECT_BACKEND=vulkan xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-vulkan || status=1
-          MX_BACKENDS=gl MX_TEST_EXPECT_BACKEND=gl xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-gles || status=1
-          MX_BACKENDS=gl MX_TEST_EXPECT_BACKEND=gl MX_GL_DESKTOP=1 xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-gl || status=1
+          MX_BACKENDS=gl MX_TEST_EXPECT_BACKEND=gl MX_GL_API=es xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-gles || status=1
+          MX_BACKENDS=gl MX_TEST_EXPECT_BACKEND=gl MX_GL_API=desktop xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-gl || status=1
           exit "$status"
       - name: Compare the three binding paths
         if: ${{ !cancelled() }}
