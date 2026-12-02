@@ -43,6 +43,33 @@ fn enumerated_adapters_report_requested_backend() {
     assert!(now(custom.enumerate_adapters(wgpu::Backends::empty())).is_empty());
 }
 
+/// Mapping a subrange must not require a persistently mapped native pointer
+/// (OpenGL exposes only scoped mappings).
+#[test]
+fn mapped_read_subrange_is_correct() {
+    let _gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = open();
+    let source = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        usage: wgpu::BufferUsages::COPY_SRC,
+    });
+    let target = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 16,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(&source, 0, &target, 0, 16);
+    queue.submit([encoder.finish()]);
+    let slice = target.slice(8..16);
+    slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(slice.get_mapped_range().to_vec(), [9, 10, 11, 12, 13, 14, 15, 16]);
+    target.unmap();
+}
+
 fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
     buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
