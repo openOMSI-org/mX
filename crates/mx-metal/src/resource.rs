@@ -548,7 +548,7 @@ impl Device {
         if let Some(b) = desc.border_color {
             d.setBorderColor(conv::border(b));
         }
-        d.setSupportArgumentBuffers(true);
+        d.setSupportArgumentBuffers(!self.shared.bound);
         if let Some(l) = desc.label {
             d.setLabel(Some(&crate::ns(l)));
         }
