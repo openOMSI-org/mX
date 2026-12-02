@@ -96,6 +96,8 @@ def main():
         }
         results.append(result)
         print(f"{case}: {'PASS' if success else 'FAIL'} ({log})", flush=True)
+        if not success:
+            print("\n".join(data.splitlines()[-150:]), flush=True)
     report = {"host": platform.platform(), "results": results}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0 if all(r["passed"] for r in results) else 1
