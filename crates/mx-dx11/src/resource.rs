@@ -771,7 +771,11 @@ impl Device {
     pub fn create_buffer(&self, desc: &t::BufferDescriptor<'_>) -> Result<Buffer> {
         let shared = &self.shared;
         let u = desc.usage;
-        let size = desc.size.max(4).next_multiple_of(16);
+        // D3D11.1 constant buffer ranges are in 16-constant (256-byte)
+        // units. Keep backing storage padded to that unit, including the
+        // final range; the public buffer size remains the requested size.
+        let alignment = if u.contains(t::BufferUsages::UNIFORM) { 256 } else { 16 };
+        let size = desc.size.max(4).next_multiple_of(alignment);
         let staging = u.intersects(t::BufferUsages::MAP_READ | t::BufferUsages::MAP_WRITE);
         let zeros = vec![0u8; size as usize];
         let init = D3D11_SUBRESOURCE_DATA {
