@@ -11,6 +11,48 @@ use bitflags::bitflags;
 mod format;
 pub use format::*;
 
+/// Binding strategy requested by the application. Standard uses conventional
+/// root bind groups; Bindless opts into native heap-based shaders when available.
+/// The choice is independent of graphics API and vendor upscaling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BindingProfile {
+    #[default]
+    Standard,
+    Bindless,
+}
+
+impl BindingProfile {
+    /// Select the effective strategy without attempting native heap access on
+    /// a GPU that cannot support it. This does not change the existing device API.
+    pub fn resolve(self, native_bindless: bool) -> Self {
+        if native_bindless { self } else { Self::Standard }
+    }
+
+    /// Choose the shader variant for an already resolved profile. Applications
+    /// must also use the corresponding resource binding strategy.
+    pub fn shader_source<'a>(self, standard: &'a str, bindless: &'a str) -> &'a str {
+        match self {
+            Self::Standard => standard,
+            Self::Bindless => bindless,
+        }
+    }
+}
+
+#[cfg(test)]
+mod binding_profile_tests {
+    use super::BindingProfile;
+
+    #[test]
+    fn standard_is_default_and_bindless_is_opt_in() {
+        assert_eq!(BindingProfile::default(), BindingProfile::Standard);
+        assert_eq!(BindingProfile::Standard.resolve(true), BindingProfile::Standard);
+        assert_eq!(BindingProfile::Bindless.resolve(false), BindingProfile::Standard);
+        assert_eq!(BindingProfile::Bindless.resolve(true), BindingProfile::Bindless);
+        assert_eq!(BindingProfile::Bindless.resolve(false).shader_source("standard", "heap"), "standard");
+        assert_eq!(BindingProfile::Bindless.resolve(true).shader_source("standard", "heap"), "heap");
+    }
+}
+
 /// The graphics API under a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Backend {
