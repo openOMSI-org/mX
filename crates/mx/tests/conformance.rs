@@ -2648,7 +2648,16 @@ fn resource_churn_retires_heap_slots() {
             batch.push(g.solid(rgba));
         }
         let mut enc = g.device.create_command_encoder(None);
-        drop(pass(&mut enc, &view, Color { r: f64::from(rgba[0]) / 255.0, g: f64::from(rgba[1]) / 255.0, b: f64::from(rgba[2]) / 255.0, a: 1.0 }));
+        drop(pass(
+            &mut enc,
+            &view,
+            Color {
+                r: f64::from(rgba[0]) / 255.0,
+                g: f64::from(rgba[1]) / 255.0,
+                b: f64::from(rgba[2]) / 255.0,
+                a: 1.0,
+            },
+        ));
         let pixels = g.read(enc, &texture);
         assert!(pixels.iter().all(|p| *p == rgba));
         drop(view);
