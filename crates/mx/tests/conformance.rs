@@ -32,11 +32,7 @@ fn gpu() -> Gpu {
     let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let adapter = Instance::new().default_adapter().expect("a GPU mX can use");
     if let Ok(expected) = std::env::var("MX_TEST_EXPECT_BACKEND") {
-        assert_eq!(
-            format!("{:?}", adapter.backend()).to_ascii_lowercase(),
-            expected,
-            "conformance must run on the requested backend"
-        );
+        assert_eq!(format!("{:?}", adapter.backend()).to_ascii_lowercase(), expected, "conformance must run on the requested backend");
     }
     if std::env::var_os("MX_TEST_REQUIRE_HARDWARE").is_some_and(|v| v == "1") {
         assert!(
