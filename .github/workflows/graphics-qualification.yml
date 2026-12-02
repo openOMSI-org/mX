@@ -2,6 +2,11 @@ name: Graphics qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      metal_hardware:
+        description: Run on a trusted self-hosted Mac with a physical GPU
+        type: boolean
+        default: false
   schedule:
     - cron: '17 4 * * *'
 
@@ -16,6 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   MX_STRESS_ROUNDS: 512
+  MX_MEMORY_ROUNDS: 512
   RUST_BACKTRACE: 1
 
 jobs:
@@ -25,6 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.2.1
       - uses: Swatinem/rust-cache@v2
       - name: Install software graphics drivers
         run: |
@@ -32,6 +42,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-validationlayers libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri xvfb
       - name: Stress all Linux APIs
         run: xvfb-run -a python tools/backend_matrix.py --case vulkan --case gles --case gl --release
+      - name: Measure long-running memory retention
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          MX_BACKENDS=vulkan MX_TEST_EXPECT_BACKEND=vulkan xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-vulkan || status=1
+          MX_BACKENDS=gl MX_TEST_EXPECT_BACKEND=gl xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-gles || status=1
+          MX_BACKENDS=gl MX_TEST_EXPECT_BACKEND=gl MX_GL_DESKTOP=1 xvfb-run -a python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-gl || status=1
+          exit "$status"
       - name: Compare the three binding paths
         if: ${{ !cancelled() }}
         shell: bash
@@ -51,9 +69,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.2.1
       - uses: Swatinem/rust-cache@v2
       - name: Stress Direct3D 11 and 12
         run: python tools/backend_matrix.py --case dx11 --case dx12 --release
+      - name: Measure long-running memory retention
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $status = 0
+          foreach ($api in @("dx11", "dx12")) {
+            $env:MX_BACKENDS = $api
+            $env:MX_TEST_EXPECT_BACKEND = $api
+            python tools/memory_stress.py --release --rounds 512 --output "target/mx-backend-matrix/memory-$api"
+            if ($LASTEXITCODE -ne 0) { $status = 1 }
+          }
+          exit $status
       - name: Compare the three binding paths
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -65,5 +99,44 @@ jobs:
         if: always()
         with:
           name: windows-graphics-qualification
+          path: target/mx-backend-matrix/
+          if-no-files-found: error
+
+  metal-hardware:
+    name: Apple Metal (physical GPU)
+    # Never execute pull-request code on a self-hosted machine. The owner
+    # explicitly opts in, and registers a trusted Mac with the mx-metal label.
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.metal_hardware) || (github.event_name == 'schedule' && vars.MX_METAL_HARDWARE == 'true'))
+    runs-on: [self-hosted, macOS, mx-metal]
+    timeout-minutes: 60
+    env:
+      MX_BACKENDS: metal
+      MX_TEST_EXPECT_BACKEND: metal
+      MX_TEST_REQUIRE_HARDWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.2.1
+      - name: Native Metal and bound tier
+        run: python tools/backend_matrix.py --case metal --case metal2 --hardware --release
+      - name: Memory retention on both Metal tiers
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-metal || status=1
+          MX_METAL_BOUND=1 MX_TEST_EXPECT_TIER=bound python tools/memory_stress.py --release --rounds 512 --output target/mx-backend-matrix/memory-metal2 || status=1
+          exit "$status"
+      - name: Metal shader and pixel parity
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p mx --test openomsi_shaders --release -- --nocapture
+          cargo test -p mx-parity --release -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apple-physical-metal-qualification
           path: target/mx-backend-matrix/
           if-no-files-found: error
