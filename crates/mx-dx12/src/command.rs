@@ -323,6 +323,15 @@ impl CommandEncoder {
             owner: None,
         };
         let (pipeline, sampler) = device.mip_tools(format);
+        let standard_sampler = if sampler.is_none() {
+            Some(device.create_sampler(&t::SamplerDescriptor {
+                mag_filter: t::FilterMode::Linear,
+                min_filter: t::FilterMode::Linear,
+                ..Default::default()
+            }).expect("mipmap sampler"))
+        } else {
+            None
+        };
         for layer in 0..texture.layers() {
             for level in 1..texture.mip_level_count() {
                 let view = |mip| {
@@ -355,8 +364,19 @@ impl CommandEncoder {
                         occlusion_query_set: None,
                     });
                     rp.set_pipeline(&pipeline);
-                    let imm = [src.index(), sampler];
-                    rp.set_immediates(0, crate::device::bytes_of_u32(&imm));
+                    if let Some(sampler) = sampler {
+                        let imm = [src.index(), sampler];
+                        rp.set_immediates(0, crate::device::bytes_of_u32(&imm));
+                    } else {
+                        let group = device.create_bind_group(&crate::BindGroupDescriptor {
+                            label: Some("mX mip bindings"),
+                            entries: &[
+                                crate::BindGroupEntry { binding: 0, resource: crate::BindingResource::TextureView(&src) },
+                                crate::BindGroupEntry { binding: 1, resource: crate::BindingResource::Sampler(standard_sampler.as_ref().expect("standard sampler")) },
+                            ],
+                        });
+                        rp.set_bind_group(0, &group);
+                    }
                     rp.draw(0..3, 0..1);
                 }
                 self.rec.keep((src, dst));
@@ -511,10 +531,21 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> { return textureSampleLevel(mx_tex2d[m.src], mx_samplers[m.smp], i.uv, 0.0); }
 ";
 
+const MIP_STANDARD_SHADER: &str = "
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return Out(vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0), vec2<f32>(p.x, 1.0 - p.y));
+}
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> { return textureSampleLevel(src, smp, i.uv, 0.0); }
+";
+
 impl Device {
-    fn mip_tools(&self, format: t::TextureFormat) -> (RenderPipeline, u32) {
+    fn mip_tools(&self, format: t::TextureFormat) -> (RenderPipeline, Option<u32>) {
         let mut tools = self.shared.mips.lock();
-        let sampler = *tools.sampler.get_or_insert_with(|| {
+        let sampler = self.shared.native_heap.then(|| *tools.sampler.get_or_insert_with(|| {
             let slot = self.shared.heap.lock().alloc_sampler().expect("the sampler heap is full");
             let d = t::SamplerDescriptor {
                 mag_filter: t::FilterMode::Linear,
@@ -524,14 +555,14 @@ impl Device {
             // SAFETY: a fresh slot of the sampler heap, never released.
             unsafe { self.shared.device.CreateSampler(&crate::resource::sampler_desc(&d), self.shared.views.sampler_cpu(slot)) };
             slot
-        });
+        }));
         if let Some(p) = tools.pipelines.get(&format) {
             return (p.clone(), sampler);
         }
         let m = self
             .create_shader_module(&crate::ShaderModuleDescriptor {
                 label: Some("mX mipmaps"),
-                source: MIP_SHADER,
+                source: if self.shared.native_heap { MIP_SHADER } else { MIP_STANDARD_SHADER },
             })
             .expect("the mip shader compiles");
         let p = self
@@ -773,8 +804,10 @@ impl Target for Recording {
 /// After a pipeline is set: the heap tables, and everything else to be set again.
 pub(crate) fn bind_heap(shared: &Shared, r: &impl Roots, state: &mut PassState) {
     let v = &shared.views;
-    r.table(HEAP_PARAM, v.view_gpu(0));
-    r.table(SAMPLER_PARAM, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: v.sampler_gpu });
+    if shared.native_heap {
+        r.table(HEAP_PARAM, v.view_gpu(0));
+        r.table(SAMPLER_PARAM, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: v.sampler_gpu });
+    }
     state.dirty = !0;
     state.immediates_dirty = true;
     state.special = None;
@@ -819,7 +852,7 @@ pub(crate) fn bind_roots(rec: &mut impl Target, r: &impl Roots, layout: &Layout,
         let Some(group) = state.groups[g].clone() else {
             panic!("{label}: draw with nothing bound at @group({g})");
         };
-        let first = rec.table(table.len());
+        let first = if table.len() > 0 { rec.table(table.len()) } else { 0 };
         let shared = rec.shared();
         let (views, device) = (&shared.views, &shared.device);
         let mut at = first;
@@ -880,7 +913,18 @@ pub(crate) fn bind_roots(rec: &mut impl Target, r: &impl Roots, layout: &Layout,
             // SAFETY: as above.
             unsafe { device.CopyDescriptorsSimple(1, views.view_cpu(at), d.handle(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
         }
-        r.table(table.param, views.view_gpu(first));
+        if table.len() > 0 {
+            r.table(table.param, views.view_gpu(first));
+        }
+        for &(binding, param) in &table.direct_samplers {
+            let Some(Bound::Sampler { _keep: sampler }) = group.get(binding) else {
+                panic!("{label}: missing sampler at @group({g}) @binding({binding})");
+            };
+            let gpu = D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: views.sampler_gpu + u64::from(sampler.index()) * u64::from(views.sampler_inc),
+            };
+            r.table(param, gpu);
+        }
         rec.keep_boxed(Box::new(group));
     }
     state.dirty = 0;
