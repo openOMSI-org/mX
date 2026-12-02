@@ -25,6 +25,24 @@ fn open() -> (wgpu::Device, wgpu::Queue) {
     (device, queue)
 }
 
+#[test]
+fn enumerated_adapters_report_requested_backend() {
+    let _gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let direct = wgpu_mx::Instance::default();
+    let custom = wgpu_mx::custom::instance();
+    for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Dx12, wgpu::Backend::Metal, wgpu::Backend::Gl] {
+        let mask = wgpu::Backends::from(backend);
+        for adapter in now(direct.enumerate_adapters(mask)) {
+            assert_eq!(adapter.get_info().backend, backend);
+        }
+        for adapter in now(custom.enumerate_adapters(mask)) {
+            assert_eq!(adapter.get_info().backend, backend);
+        }
+    }
+    assert!(now(direct.enumerate_adapters(wgpu::Backends::empty())).is_empty());
+    assert!(now(custom.enumerate_adapters(wgpu::Backends::empty())).is_empty());
+}
+
 fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
     buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
