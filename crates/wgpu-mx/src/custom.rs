@@ -99,7 +99,10 @@ struct MxInstance {
 
 impl InstanceInterface for MxInstance {
     fn new(desc: wgpu::InstanceDescriptor) -> Self {
-        MxInstance { inner: Arc::new(mx::Instance::new()), backends: desc.backends }
+        MxInstance {
+            inner: Arc::new(mx::Instance::new()),
+            backends: desc.backends,
+        }
     }
 
     unsafe fn create_surface(&self, target: wgpu::SurfaceTargetUnsafe) -> Result<DispatchSurface, wgpu::CreateSurfaceError> {
@@ -150,7 +153,10 @@ impl InstanceInterface for MxInstance {
     }
 
     fn enumerate_adapters(&self, backends: wgpu::Backends) -> Pin<Box<dyn EnumerateAdapterFuture>> {
-        let list = crate::matching_adapters(&self.inner, self.backends & backends).into_iter().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a)))).collect();
+        let list = crate::matching_adapters(&self.inner, self.backends & backends)
+            .into_iter()
+            .map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a))))
+            .collect();
         Box::pin(std::future::ready(list))
     }
 }
