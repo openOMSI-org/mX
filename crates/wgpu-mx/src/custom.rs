@@ -31,6 +31,11 @@ pub fn instance_with_descriptor(desc: wgpu::InstanceDescriptor) -> wgpu::Instanc
     wgpu::Instance::from_custom(MxInstance::new(desc))
 }
 
+/// Explicit Standard mX implementation of the wgpu API.
+pub fn instance_standard(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    wgpu::Instance::from_custom(MxInstance { standard: true, ..MxInstance::new(desc) })
+}
+
 /// The mX device under a wgpu device made by [`instance`], for interop.
 pub fn device(d: &wgpu::Device) -> Option<&mx::Device> {
     d.as_custom::<MxDevice>().map(|d| &d.0.mx)
@@ -101,6 +106,7 @@ debug_name!(
 struct MxInstance {
     inner: Arc<mx::Instance>,
     backends: wgpu::Backends,
+    standard: bool,
 }
 
 impl InstanceInterface for MxInstance {
@@ -108,6 +114,7 @@ impl InstanceInterface for MxInstance {
         MxInstance {
             inner: Arc::new(mx::Instance::new()),
             backends: desc.backends,
+            standard: false,
         }
     }
 
@@ -139,7 +146,7 @@ impl InstanceInterface for MxInstance {
         let active = crate::reported_backends(&candidates);
         candidates.retain(|a| !options.force_fallback_adapter || a.info().device_type == mx::DeviceType::Cpu);
         candidates.sort_by_key(|a| crate::adapter_preference(a, options.power_preference));
-        let r = candidates.into_iter().next().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a))));
+        let r = candidates.into_iter().next().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a), self.standard)));
         Box::pin(std::future::ready(r.ok_or(wgpu::RequestAdapterError::NotFound {
             active_backends: active,
             requested_backends: self.backends,
@@ -161,13 +168,13 @@ impl InstanceInterface for MxInstance {
     fn enumerate_adapters(&self, backends: wgpu::Backends) -> Pin<Box<dyn EnumerateAdapterFuture>> {
         let list = crate::matching_adapters(&self.inner, self.backends & backends)
             .into_iter()
-            .map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a))))
+            .map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a), self.standard)))
             .collect();
         Box::pin(std::future::ready(list))
     }
 }
 
-struct MxAdapter(Arc<mx::Adapter>);
+struct MxAdapter(Arc<mx::Adapter>, bool);
 
 impl MxAdapter {
     fn mx_features(&self) -> wgpu::Features {
@@ -237,10 +244,13 @@ impl AdapterInterface for MxAdapter {
         if !missing.is_empty() {
             return Box::pin(std::future::ready(Err(RequestDeviceError::UnsupportedFeature(missing).into())));
         }
-        let (d, q) = match self.0.request_device(&mx::DeviceDescriptor {
-            label: desc.label,
-            ..Default::default()
-        }) {
+        let descriptor = mx::DeviceDescriptor { label: desc.label, ..Default::default() };
+        let opened = if self.1 {
+            self.0.request_device_with_profile(&descriptor, mx::BindingProfile::Standard).map(|(d, q, _)| (d, q))
+        } else {
+            self.0.request_device(&descriptor)
+        };
+        let (d, q) = match opened {
             Ok(dq) => dq,
             Err(e) => {
                 // wgpu's error has no room for mX's reason, so the log keeps it
