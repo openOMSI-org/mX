@@ -356,6 +356,11 @@ impl Adapter {
     pub fn request_device_with_profile(&self, desc: &DeviceDescriptor<'_>, requested: t::BindingProfile) -> Result<(Device, Queue, t::BindingProfile)> {
         let effective = self.binding_profile(requested);
         if effective == t::BindingProfile::Standard {
+            #[cfg(target_vendor = "apple")]
+            if let Adapter::Metal(a) = self {
+                let (d, q) = a.request_standard_device(&device_desc!(mx_metal, desc))?;
+                return Ok((Device::Metal(d), Queue::Metal(q), effective));
+            }
             #[cfg(feature = "vulkan")]
             if let Adapter::Vulkan(a) = self {
                 let (d, q) = a.request_standard_device(&vulkan_device_desc!(desc))?;
