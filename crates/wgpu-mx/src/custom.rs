@@ -22,7 +22,13 @@ use crate::conv;
 
 /// A wgpu instance whose adapters are mX's.
 pub fn instance() -> wgpu::Instance {
-    wgpu::Instance::from_custom(MxInstance::new(wgpu::InstanceDescriptor::new_without_display_handle()))
+    instance_with_descriptor(wgpu::InstanceDescriptor::new_without_display_handle())
+}
+
+/// A wgpu-compatible mX instance restricted to the requested graphics APIs.
+/// Native D3D11 remains available through the native mX API.
+pub fn instance_with_descriptor(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    wgpu::Instance::from_custom(MxInstance::new(desc))
 }
 
 /// The mX device under a wgpu device made by [`instance`], for interop.
