@@ -324,11 +324,15 @@ impl CommandEncoder {
         };
         let (pipeline, sampler) = device.mip_tools(format);
         let standard_sampler = if sampler.is_none() {
-            Some(device.create_sampler(&t::SamplerDescriptor {
-                mag_filter: t::FilterMode::Linear,
-                min_filter: t::FilterMode::Linear,
-                ..Default::default()
-            }).expect("mipmap sampler"))
+            Some(
+                device
+                    .create_sampler(&t::SamplerDescriptor {
+                        mag_filter: t::FilterMode::Linear,
+                        min_filter: t::FilterMode::Linear,
+                        ..Default::default()
+                    })
+                    .expect("mipmap sampler"),
+            )
         } else {
             None
         };
@@ -371,8 +375,14 @@ impl CommandEncoder {
                         let group = device.create_bind_group(&crate::BindGroupDescriptor {
                             label: Some("mX mip bindings"),
                             entries: &[
-                                crate::BindGroupEntry { binding: 0, resource: crate::BindingResource::TextureView(&src) },
-                                crate::BindGroupEntry { binding: 1, resource: crate::BindingResource::Sampler(standard_sampler.as_ref().expect("standard sampler")) },
+                                crate::BindGroupEntry {
+                                    binding: 0,
+                                    resource: crate::BindingResource::TextureView(&src),
+                                },
+                                crate::BindGroupEntry {
+                                    binding: 1,
+                                    resource: crate::BindingResource::Sampler(standard_sampler.as_ref().expect("standard sampler")),
+                                },
                             ],
                         });
                         rp.set_bind_group(0, &group);
@@ -545,17 +555,19 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 impl Device {
     fn mip_tools(&self, format: t::TextureFormat) -> (RenderPipeline, Option<u32>) {
         let mut tools = self.shared.mips.lock();
-        let sampler = self.shared.native_heap.then(|| *tools.sampler.get_or_insert_with(|| {
-            let slot = self.shared.heap.lock().alloc_sampler().expect("the sampler heap is full");
-            let d = t::SamplerDescriptor {
-                mag_filter: t::FilterMode::Linear,
-                min_filter: t::FilterMode::Linear,
-                ..Default::default()
-            };
-            // SAFETY: a fresh slot of the sampler heap, never released.
-            unsafe { self.shared.device.CreateSampler(&crate::resource::sampler_desc(&d), self.shared.views.sampler_cpu(slot)) };
-            slot
-        }));
+        let sampler = self.shared.native_heap.then(|| {
+            *tools.sampler.get_or_insert_with(|| {
+                let slot = self.shared.heap.lock().alloc_sampler().expect("the sampler heap is full");
+                let d = t::SamplerDescriptor {
+                    mag_filter: t::FilterMode::Linear,
+                    min_filter: t::FilterMode::Linear,
+                    ..Default::default()
+                };
+                // SAFETY: a fresh slot of the sampler heap, never released.
+                unsafe { self.shared.device.CreateSampler(&crate::resource::sampler_desc(&d), self.shared.views.sampler_cpu(slot)) };
+                slot
+            })
+        });
         if let Some(p) = tools.pipelines.get(&format) {
             return (p.clone(), sampler);
         }
