@@ -174,6 +174,7 @@ impl Instance {
 }
 
 pub(crate) struct Caps {
+    pub native_heap: bool,
     pub shader_model: ShaderModel,
     pub ray_query: bool,
     /// Enhanced barriers (`ID3D12GraphicsCommandList7::Barrier`), unless
@@ -236,9 +237,9 @@ impl Adapter {
             log_debug_messages(&device);
         }
         let options = feature(&device, D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS::default())?;
-        if options.ResourceBindingTier.0 < D3D12_RESOURCE_BINDING_TIER_2.0 {
-            log::info!("mX: skipping an adapter of resource binding tier 1 (no bindless heap)");
-            return None;
+        let native_heap = options.ResourceBindingTier.0 >= D3D12_RESOURCE_BINDING_TIER_2.0;
+        if !native_heap {
+            log::info!("mX: adapter supports conventional Direct3D 12 bindings (tier 1)");
         }
         let arch = feature(&device, D3D12_FEATURE_ARCHITECTURE, D3D12_FEATURE_DATA_ARCHITECTURE::default()).unwrap_or_default();
         let device_max = device_shader_model(&device);
@@ -283,8 +284,9 @@ impl Adapter {
             compiler: compiler.clone(),
             info,
             caps: Caps {
+                native_heap,
                 shader_model,
-                ray_query,
+                ray_query: native_heap && ray_query,
                 enhanced_barriers,
             },
         })))
@@ -300,10 +302,10 @@ impl Adapter {
             max_texture_dimension_3d: D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION,
             max_texture_array_layers: D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION,
             // (two descriptors per texture slot: its SRV, and its UAV for storage views)
-            max_bindless_textures: ((MAX_VIEW_HEAP - 1 - BLOCK * BLOCKS) / 2).min(250_000),
-            max_bindless_samplers: mx_shader::hlsl::SAMPLER_HEAP_SIZE,
+            max_bindless_textures: if self.0.caps.native_heap { ((MAX_VIEW_HEAP - 1 - BLOCK * BLOCKS) / 2).min(250_000) } else { 0 },
+            max_bindless_samplers: if self.0.caps.native_heap { mx_shader::hlsl::SAMPLER_HEAP_SIZE } else { 0 },
             // (two descriptors per buffer view; `request_device` fits both kinds in the heap)
-            max_bindless_buffers: 200_000,
+            max_bindless_buffers: if self.0.caps.native_heap { 200_000 } else { 0 },
             // (a raw view starts on 16 bytes; 256 keeps every backend's rule)
             buffer_view_offset_alignment: 256,
             // (the root signature's 64 DWORDs: 3 special constants, 2 heap tables, 7 group
@@ -405,12 +407,25 @@ impl Adapter {
     }
 
     pub fn request_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
+        self.request_device_inner(desc, true)
+    }
+
+    /// Conventional descriptor tables, with no shader-visible bindless arrays.
+    pub fn request_standard_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
+        self.request_device_inner(desc, false)
+    }
+
+    fn request_device_inner(&self, desc: &DeviceDescriptor<'_>, native_heap: bool) -> Result<(Device, Queue)> {
         let a = &self.0;
+        if native_heap && !a.caps.native_heap {
+            return Err(Error::Unsupported("native bindless requires resource binding tier 2".into()));
+        }
         let limits = self.limits();
-        let textures = desc.bindless_textures.min(limits.max_bindless_textures).max(1);
-        let samplers = desc.bindless_samplers.min(limits.max_bindless_samplers).max(1);
+        let textures = if native_heap { desc.bindless_textures.min(limits.max_bindless_textures).max(1) } else { 0 };
+        // Conventional samplers still need a shader-visible descriptor heap on D3D12.
+        let samplers = desc.bindless_samplers.clamp(1, mx_shader::hlsl::SAMPLER_HEAP_SIZE);
         let room = (MAX_VIEW_HEAP - 1 - BLOCK * BLOCKS).saturating_sub(2 * textures) / 2;
-        let buffers = desc.bindless_buffers.min(limits.max_bindless_buffers).min(room).max(1);
+        let buffers = if native_heap { desc.bindless_buffers.min(limits.max_bindless_buffers).min(room).max(1) } else { 0 };
         let device = a.device.clone();
         let qdesc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -429,15 +444,20 @@ impl Adapter {
         // (every bindless slot starts as a null descriptor, not as whatever the heap held)
         views.write_nulls(&device, 0..textures, 0..buffers);
         // the heap group's sampler index buffer: sampler heap slot i at index i
-        let identity: Vec<u32> = (0..mx_shader::hlsl::SAMPLER_HEAP_SIZE).collect();
-        let identity_buffer = crate::resource::upload_buffer(&device, bytes_of_u32(&identity), "mX heap sampler indices")?;
-        // SAFETY: a structured-buffer SRV of the buffer just made, into its own slot.
-        unsafe {
-            device.CreateShaderResourceView(
-                &identity_buffer,
-                Some(&crate::resource::structured_u32_srv(identity.len() as u32)),
-                views.view_cpu(views.sampler_index_slot()),
-            )
+        let identity_buffer = if native_heap {
+            let identity: Vec<u32> = (0..mx_shader::hlsl::SAMPLER_HEAP_SIZE).collect();
+            let buffer = crate::resource::upload_buffer(&device, bytes_of_u32(&identity), "mX heap sampler indices")?;
+            // SAFETY: a structured-buffer SRV of the buffer just made, into its own slot.
+            unsafe {
+                device.CreateShaderResourceView(
+                    &buffer,
+                    Some(&crate::resource::structured_u32_srv(identity.len() as u32)),
+                    views.view_cpu(views.sampler_index_slot()),
+                )
+            };
+            Some(buffer)
+        } else {
+            None
         };
         let zero_buffer = crate::resource::raw_buffer(&device, ZERO_BUFFER_SIZE, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "mX zeros")?;
         // SAFETY: a plain getter.
@@ -472,6 +492,7 @@ impl Adapter {
             fence,
             views,
             heap: Mutex::new(Heap::new(textures, samplers, buffers)),
+            native_heap,
             cpu: Mutex::new(cpu),
             last_submitted: AtomicU64::new(0),
             completed: AtomicU64::new(0),
@@ -488,12 +509,12 @@ impl Adapter {
             info: a.info.clone(),
             limits: t::Limits {
                 max_bindless_textures: textures,
-                max_bindless_samplers: samplers,
+                max_bindless_samplers: if native_heap { samplers } else { 0 },
                 max_bindless_buffers: buffers,
                 ..limits
             }
             .capped(desc.limits.as_ref()),
-            ray_query: a.caps.ray_query,
+            ray_query: native_heap && a.caps.ray_query,
             timestamp_period: if frequency > 0 { (1e9 / frequency as f64) as f32 } else { 1.0 },
             zero_buffer,
             null_rtv,
@@ -797,6 +818,7 @@ pub(crate) struct Shared {
     fence: ID3D12Fence,
     pub views: Views,
     pub heap: Mutex<Heap>,
+    pub native_heap: bool,
     pub cpu: Mutex<CpuPools>,
     pub last_submitted: AtomicU64,
     pub completed: AtomicU64,
@@ -819,7 +841,7 @@ pub(crate) struct Shared {
     pub timestamp_period: f32,
     pub zero_buffer: ID3D12Resource,
     pub null_rtv: crate::heap::Cpu,
-    _identity_buffer: ID3D12Resource,
+    _identity_buffer: Option<ID3D12Resource>,
     /// Compiled shaders by (HLSL, entry point, profile), as wgpu-hal's cache.
     pub shader_cache: Mutex<ShaderCache>,
     /// Compiled shaders on disk, kept between runs (`mx_shader::disk_cache`; `None`: off).
