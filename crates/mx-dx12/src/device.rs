@@ -260,7 +260,8 @@ impl Adapter {
         let options12 = feature(&device, D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS12::default()).unwrap_or_default();
         let enhanced_barriers = options12.EnhancedBarriersSupported.as_bool() && std::env::var_os("MX_DX12_LEGACY_BARRIERS").is_none();
         let name_len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-        let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+        // The Microsoft Basic Render Driver can appear without the software flag.
+        let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c);
         let device_type = if software {
             t::DeviceType::Cpu
         } else if arch.UMA.as_bool() {
