@@ -425,7 +425,11 @@ impl Adapter {
         // Conventional samplers still need a shader-visible descriptor heap on D3D12.
         let samplers = desc.bindless_samplers.clamp(1, mx_shader::hlsl::SAMPLER_HEAP_SIZE);
         let room = (MAX_VIEW_HEAP - 1 - BLOCK * BLOCKS).saturating_sub(2 * textures) / 2;
-        let buffers = if native_heap { desc.bindless_buffers.min(limits.max_bindless_buffers).min(room).max(1) } else { 0 };
+        let buffers = if native_heap {
+            desc.bindless_buffers.min(limits.max_bindless_buffers).min(room).max(1)
+        } else {
+            0
+        };
         let device = a.device.clone();
         let qdesc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -448,13 +452,7 @@ impl Adapter {
             let identity: Vec<u32> = (0..mx_shader::hlsl::SAMPLER_HEAP_SIZE).collect();
             let buffer = crate::resource::upload_buffer(&device, bytes_of_u32(&identity), "mX heap sampler indices")?;
             // SAFETY: a structured-buffer SRV of the buffer just made, into its own slot.
-            unsafe {
-                device.CreateShaderResourceView(
-                    &buffer,
-                    Some(&crate::resource::structured_u32_srv(identity.len() as u32)),
-                    views.view_cpu(views.sampler_index_slot()),
-                )
-            };
+            unsafe { device.CreateShaderResourceView(&buffer, Some(&crate::resource::structured_u32_srv(identity.len() as u32)), views.view_cpu(views.sampler_index_slot())) };
             Some(buffer)
         } else {
             None
