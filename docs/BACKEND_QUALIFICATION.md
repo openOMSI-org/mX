@@ -51,7 +51,7 @@ may be lowered to conventional bindings, not native bindless.
 | P1 | DX11 binding calls are issued per register and some copies stage through CPU | Profile with actual drivers; add hazard-aware state caching and batched bindings, then validate correctness and performance. |
 | P1 | Staging and in-flight allocations can exceed idle pool bounds | Measure allocation high-water marks, resource retirement, command/descriptor pools and frame latency; add bounded admission/backpressure if demonstrated necessary. |
 | P1 | Standard and native heap shader paths are not yet a complete automatic mode switch | Expand equivalence tests, define feature negotiation and validate both paths without changing existing callers. |
-| P1 | Vendor upscalers and frame generation need physical GPU validation | Separate SDK availability, API compatibility and device capabilities. Test initialization, resize, device loss, unsupported SDKs and shutdown; never advertise an unsupported combination. |
+| P1 | Native interoperability needs qualification | Validate handles, resource states and synchronization contracts. Vendor effects and game-specific upscaler integration are outside this library qualification. |
 | P2 | Performance comparisons must use equivalent rendering work | Compare against the pinned wgpu revision on the same adapter, settings and driver; record CPU/GPU timing, memory and frame-time percentiles. |
 
 Do not promote mX as a universal replacement based only on CI software
@@ -60,3 +60,40 @@ and memory measurements, physical AMD/NVIDIA/Intel/Apple/mobile coverage
 where applicable, and a documented rollback path. Faster on every GPU is a
 goal, not a guarantee. Existing openOMSI integration should remain unchanged
 until qualification and migration are complete.
+
+## Library-only qualification
+
+The PR CI runs native mX conformance, the wgpu-compatible API tests, and
+the existing mx-parity reference suite on Vulkan and Direct3D 12. The
+scheduled/manual Graphics qualification workflow increases the resource
+churn workload to 512 rounds and archives per-backend JSON/logs and
+synthetic benchmark output. Scheduled runs are active only after the
+workflow lands on the default branch.
+
+The benchmark rotates the order of three equal-output paths (wgpu,
+Standard, heap) over 10, 100 and 1000 draw calls, with five samples per
+configuration. Its end-to-end times include setup, recording, submission
+and readback. They are descriptive, not a hard FPS threshold; hosted
+software-renderer timings do not prove physical GPU performance. On a
+bound tier the heap path uses lowered bindings, not native acceleration.
+
+```sh
+cargo test -p mx-parity --features vulkan --release synthetic_binding_benchmark -- --ignored --nocapture --test-threads=1
+cargo test -p mx-parity --features dx12 --release synthetic_binding_benchmark -- --ignored --nocapture --test-threads=1
+```
+
+## First CI findings and fixes under review
+
+The first isolated native DX11 run passed 31 tests and failed five.
+The existing tests exposed uniform range and indirect instance semantics,
+occlusion-query lifecycle, and an unavailable software-adapter memory
+counter. The branch now includes fixes for these paths; none should be
+declared resolved until the updated CI completes. The indirect draw
+correctness fallback currently reads arguments on the CPU, which may
+stall; replace it with a GPU-side path before claiming a performance win.
+DX11 remains a native mX API: the wgpu wrapper must not misreport it as DX12.
+
+Future release gates: full error-scope behavior, downlevel capability and
+format/limit negotiation, bounded staging and resource caches, platform
+surface/presentation coverage, and physical-device conformance. The public
+API and existing default native behavior are retained throughout.
