@@ -121,7 +121,11 @@ impl Buffer {
                 shared.caps.max_storage_buffer_range
             )));
         }
-        let slot = shared.heap.lock().add_buffer(&shared.raw, self.0.raw, desc.offset, size)?;
+        let slot = if shared.caps.native_heap {
+            Some(shared.heap.lock().add_buffer(&shared.raw, self.0.raw, desc.offset, size)?)
+        } else {
+            None
+        };
         Ok(BufferView(Arc::new(BufferViewInner {
             buffer: self.clone(),
             offset: desc.offset,
@@ -137,13 +141,15 @@ pub(crate) struct BufferViewInner {
     pub offset: u64,
     pub size: u64,
     pub writable: bool,
-    slot: u32,
+    slot: Option<u32>,
 }
 
 impl Drop for BufferViewInner {
     fn drop(&mut self) {
         let shared = &self.buffer.0.shared;
-        shared.heap.lock().remove_buffer(self.slot, shared.release_after());
+        if let Some(slot) = self.slot {
+            shared.heap.lock().remove_buffer(slot, shared.release_after());
+        }
     }
 }
 
@@ -155,7 +161,7 @@ impl BufferView {
     /// The view's index in the heap: `mx_buffers[i]`, `mx_rw_buffers[i]` or a shader's own
     /// buffer view in WGSL.
     pub fn index(&self) -> u32 {
-        self.0.slot
+        self.0.slot.expect("this resource has no native bindless slot on a Standard device")
     }
 
     pub fn buffer(&self) -> &Buffer {
@@ -303,7 +309,7 @@ impl Texture {
         }
         let sampled = tex.usage.contains(t::TextureUsages::TEXTURE_BINDING) && !(format.has_stencil() && desc.aspect == t::TextureAspect::All);
         let storage = t::is_heap_storage_view(tex.usage, format, dimension, mip_count);
-        let slot = if sampled || storage {
+        let slot = if shared.caps.native_heap && (sampled || storage) {
             let bindings = if sampled {
                 crate::heap::bindings_for(dimension, format, desc.aspect, tex.sample_count)
             } else {
@@ -414,14 +420,16 @@ impl TextureView {
 
 pub(crate) struct SamplerInner {
     pub raw: vk::Sampler,
-    slot: u32,
+    slot: Option<u32>,
     compare: bool,
     shared: Arc<Shared>,
 }
 
 impl Drop for SamplerInner {
     fn drop(&mut self) {
-        self.shared.heap.lock().remove_sampler(self.slot, self.shared.release_after());
+        if let Some(slot) = self.slot {
+            self.shared.heap.lock().remove_sampler(slot, self.shared.release_after());
+        }
         self.shared.retire(Garbage::Sampler(self.raw));
     }
 }
@@ -433,7 +441,7 @@ impl Sampler {
     /// The sampler's index in the heap: `mx_samplers[i]`, or `mx_samplers_cmp[i]` for a
     /// comparison sampler.
     pub fn index(&self) -> u32 {
-        self.0.slot
+        self.0.slot.expect("this resource has no native bindless slot on a Standard device")
     }
 
     pub fn is_comparison(&self) -> bool {
@@ -663,13 +671,17 @@ impl Device {
         if let Some(l) = desc.label {
             shared.name(raw, l);
         }
-        let slot = match shared.heap.lock().add_sampler(&shared.raw, raw, desc.compare.is_some()) {
-            Ok(s) => s,
-            Err(e) => {
-                // SAFETY: just made, unused.
-                unsafe { shared.raw.destroy_sampler(raw, None) };
-                return Err(e);
+        let slot = if shared.caps.native_heap {
+            match shared.heap.lock().add_sampler(&shared.raw, raw, desc.compare.is_some()) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    // SAFETY: just made, unused.
+                    unsafe { shared.raw.destroy_sampler(raw, None) };
+                    return Err(e);
+                }
             }
+        } else {
+            None
         };
         Ok(Sampler(Arc::new(SamplerInner {
             raw,
