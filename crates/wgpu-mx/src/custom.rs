@@ -309,6 +309,8 @@ type Callback = Box<dyn FnOnce() + Send>;
 struct PendingMap {
     buffer: Arc<BufferInner>,
     until: mx::SubmissionIndex,
+    range: Range<u64>,
+    mode: wgpu::MapMode,
     callback: BufferMapCallback,
 }
 
@@ -392,7 +394,32 @@ impl DeviceInner {
             ready
         };
         for m in ready {
-            m.buffer.map.lock().mapped = true;
+            let Some(raw) = m.buffer.raw.as_ref() else {
+                (m.callback)(Err(wgpu::BufferAsyncError));
+                continue;
+            };
+            let staging = if raw.backend() == mx::Backend::Gl {
+                if m.mode == wgpu::MapMode::Read {
+                    match raw.map_read_now(m.range.clone(), |bytes| bytes.to_vec()) {
+                        Ok(bytes) => Some(bytes),
+                        Err(_) => {
+                            (m.callback)(Err(wgpu::BufferAsyncError));
+                            continue;
+                        }
+                    }
+                } else {
+                    Some(vec![0; (m.range.end - m.range.start) as usize])
+                }
+            } else {
+                None
+            };
+            {
+                let mut map = m.buffer.map.lock();
+                map.mapped = true;
+                map.staging = staging;
+                map.staging_offset = m.range.start;
+                map.write_staging = m.mode == wgpu::MapMode::Write;
+            }
             (m.callback)(Ok(()));
         }
         let done: Vec<Callback> = {
@@ -540,7 +567,9 @@ impl DeviceInterface for MxDevice {
         let mappable = desc.usage.intersects(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE);
         let map = MapState {
             mapped: desc.mapped_at_creation,
-            staging: (desc.mapped_at_creation && !mappable).then(|| vec![0u8; desc.size as usize]),
+            staging: (desc.mapped_at_creation && (!mappable || self.0.mx.backend() == mx::Backend::Gl)).then(|| vec![0u8; desc.size as usize]),
+            staging_offset: 0,
+            write_staging: desc.mapped_at_creation,
         };
         DispatchBuffer::custom(MxBuffer(Arc::new(BufferInner {
             raw: b,
@@ -912,6 +941,8 @@ struct MapState {
     mapped: bool,
     /// The bytes of a buffer mapped at creation that the CPU cannot reach (written on unmap).
     staging: Option<Vec<u8>>,
+    staging_offset: u64,
+    write_staging: bool,
 }
 
 struct BufferInner {
@@ -931,13 +962,13 @@ impl BufferInner {
 }
 
 impl BufferInterface for MxBuffer {
-    fn map_async(&self, mode: wgpu::MapMode, _range: Range<wgpu::BufferAddress>, callback: BufferMapCallback) {
+    fn map_async(&self, mode: wgpu::MapMode, range: Range<wgpu::BufferAddress>, callback: BufferMapCallback) {
         let needed = if mode == wgpu::MapMode::Read {
             wgpu::BufferUsages::MAP_READ
         } else {
             wgpu::BufferUsages::MAP_WRITE
         };
-        if !self.0.usage.contains(needed) {
+        if !self.0.usage.contains(needed) || range.start > range.end || range.end > self.0.size || self.0.raw.is_none() {
             callback(Err(wgpu::BufferAsyncError));
             return;
         }
@@ -945,6 +976,8 @@ impl BufferInterface for MxBuffer {
         self.0.device.maps.lock().push(PendingMap {
             buffer: self.0.clone(),
             until,
+            range,
+            mode,
             callback,
         });
     }
@@ -953,27 +986,33 @@ impl BufferInterface for MxBuffer {
         let mut m = self.0.map.lock();
         assert!(m.mapped, "mX: get_mapped_range on a buffer that is not mapped");
         assert!(sub_range.end <= self.0.size, "mX: mapped range past the end of the buffer");
+        let offset = m.staging_offset;
+        let mut start = sub_range.start;
         let base = match &mut m.staging {
-            Some(v) => NonNull::new(v.as_mut_ptr()).unwrap(),
+            Some(v) => {
+                assert!(sub_range.start >= offset && sub_range.end <= offset + v.len() as u64, "mX: range outside staged mapping");
+                start -= offset;
+                NonNull::new(v.as_mut_ptr()).unwrap()
+            }
             // SAFETY: the buffer is mapped, so no submitted work uses it.
             None => unsafe { self.0.mx().mapped_ptr() },
         };
         DispatchBufferMappedRange::custom(MxMappedRange {
             // SAFETY: inside the buffer (checked above).
-            ptr: unsafe { base.add(sub_range.start as usize) },
+            ptr: unsafe { base.add(start as usize) },
             len: (sub_range.end - sub_range.start) as usize,
             _buffer: self.0.clone(),
         })
     }
 
     fn unmap(&self) {
-        let staged = {
+        let (staged, offset, write) = {
             let mut m = self.0.map.lock();
             m.mapped = false;
-            m.staging.take()
+            (m.staging.take(), m.staging_offset, m.write_staging)
         };
-        if let Some(bytes) = staged {
-            let _ = self.0.device.queue.write_buffer(self.0.mx(), 0, &bytes);
+        if let (Some(bytes), true) = (staged, write) {
+            let _ = self.0.device.queue.write_buffer(self.0.mx(), offset, &bytes);
         }
     }
 
