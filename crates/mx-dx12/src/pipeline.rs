@@ -48,6 +48,8 @@ pub(crate) struct GroupTable {
     pub param: u32,
     pub bindings: Vec<(u32, RootKind)>,
     pub samplers: bool,
+    /// Conventional sampler binding and its one-descriptor table parameter.
+    pub direct_samplers: Vec<(u32, u32)>,
 }
 
 impl GroupTable {
@@ -158,7 +160,12 @@ impl Device {
             textures: sh.views.textures,
             buffers: sh.views.buffers,
         };
-        let out = hlsl::write(&m.0.module, stage, entry, constants, sh.shader_model, heap, fragment.map(|(fm, n)| (&fm.0.module, n)))?;
+        let fragment = fragment.map(|(fm, n)| (&fm.0.module, n));
+        let out = if sh.native_heap {
+            hlsl::write(&m.0.module, stage, entry, constants, sh.shader_model, heap, fragment)?
+        } else {
+            hlsl::write_standard(&m.0.module, stage, entry, constants, sh.shader_model, fragment)?
+        };
         let heap_buffers =
             m.0.module
                 .heap_buffers
@@ -409,18 +416,24 @@ impl Device {
         ];
         let mut groups: [Option<GroupTable>; 7] = Default::default();
         let mut group_ranges: Vec<(u32, Vec<D3D12_DESCRIPTOR_RANGE>)> = Vec::new();
-        let first_group_param = if immediate_size > 0 { 4 } else { 3 };
+        let native_heap = self.shared.native_heap;
+        let first_group_param = 1 + if native_heap { 2 } else { 0 } + u32::from(immediate_size > 0);
         for (&g, bindings) in &by_group {
             let mut rs = Vec::new();
             let mut table = GroupTable {
                 param: first_group_param + group_ranges.len() as u32,
                 bindings: Vec::new(),
                 samplers: false,
+                direct_samplers: Vec::new(),
             };
             for (&b, &k) in bindings {
                 let ty = match k {
                     RootKind::Sampler => {
-                        table.samplers = true;
+                        if native_heap {
+                            table.samplers = true;
+                        } else {
+                            table.direct_samplers.push((b, 0));
+                        }
                         continue;
                     }
                     RootKind::UniformBuffer => D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
@@ -433,11 +446,21 @@ impl Device {
             if table.samplers {
                 rs.push(range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, g, hlsl::SAMPLER_INDEX_SPACE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND));
             }
-            if rs.is_empty() {
-                continue;
+            if !rs.is_empty() {
+                group_ranges.push((g, rs));
             }
-            group_ranges.push((g, rs));
-            groups[g as usize] = Some(table);
+            if table.len() > 0 || !table.direct_samplers.is_empty() {
+                groups[g as usize] = Some(table);
+            }
+        }
+        let mut direct_ranges = Vec::new();
+        for (g, group) in groups.iter_mut().enumerate() {
+            if let Some(group) = group {
+                for (binding, param) in &mut group.direct_samplers {
+                    *param = first_group_param + group_ranges.len() as u32 + direct_ranges.len() as u32;
+                    direct_ranges.push([range(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, *binding, g as u32, 0)]);
+                }
+            }
         }
         let table = |r: &[D3D12_DESCRIPTOR_RANGE]| D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
@@ -460,13 +483,20 @@ impl Device {
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         };
-        let mut params = vec![constants(hlsl::SPECIAL_CONSTANTS_REGISTER, 3), table(&heap_ranges), table(&sampler_ranges)];
+        let mut params = vec![constants(hlsl::SPECIAL_CONSTANTS_REGISTER, 3)];
+        if native_heap {
+            params.push(table(&heap_ranges));
+            params.push(table(&sampler_ranges));
+        }
         let immediates = (immediate_size > 0).then(|| {
             let dwords = immediate_size.div_ceil(4);
             params.push(constants(hlsl::IMMEDIATES_REGISTER, dwords));
-            (3, dwords)
+            (if native_heap { 3 } else { 1 }, dwords)
         });
         for (_, rs) in &group_ranges {
+            params.push(table(rs));
+        }
+        for rs in &direct_ranges {
             params.push(table(rs));
         }
         let desc = D3D12_ROOT_SIGNATURE_DESC {
