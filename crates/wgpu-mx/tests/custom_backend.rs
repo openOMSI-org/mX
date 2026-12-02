@@ -84,6 +84,26 @@ fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
 fn render_with_bind_groups_and_dynamic_offsets() {
     let _gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = open();
+    render_bind_groups(device, queue);
+}
+
+#[test]
+fn standard_render_with_bind_groups_and_dynamic_offsets() {
+    let _gpu = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let instance = wgpu_mx::custom::instance_standard(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = now(instance.request_adapter(&Default::default())).expect("an mX Standard adapter");
+    let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::IMMEDIATES,
+        ..Default::default()
+    })).unwrap();
+    let native = wgpu_mx::custom::device(&device).expect("mX device");
+    if matches!(adapter.get_info().backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+        assert_eq!(native.limits().max_bindless_textures, 0);
+    }
+    render_bind_groups(device, queue);
+}
+
+fn render_bind_groups(device: wgpu::Device, queue: wgpu::Queue) {
     let size = wgpu::Extent3d {
         width: 64,
         height: 64,
