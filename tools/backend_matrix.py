@@ -83,13 +83,18 @@ def main():
         # Require positive evidence of the conventional/bindless pixel parity test.
         parity = "test standard_and_bindless_pixel_parity ..." in data and code == 0
         # libtest can interleave the adapter diagnostic between the test name and 'ok'.
-        success = code == 0 and parity and "mX conformance adapter:" in data
+        validation_errors = "mX Vulkan validation error" in data
+        memory_executed = "test memory_stress_repeated_uploads ..." in data and code == 0
+        success = (code == 0 and parity and memory_executed
+                   and "mX conformance adapter:" in data and not validation_errors)
         result = {
             "case": case, "backend": backend, "passed": success,
             "returncode": code, "wall_seconds": round(time.monotonic() - start, 2),
             "hardware_required": args.hardware,
             "native_bindless_required": args.native_bindless,
             "pixel_parity_executed": parity,
+            "memory_stress_executed": memory_executed,
+            "validation_errors": validation_errors,
             "capability_skips": [line.strip() for line in data.splitlines()
                                  if "skipped:" in line.lower()],
             "log": str(log),
