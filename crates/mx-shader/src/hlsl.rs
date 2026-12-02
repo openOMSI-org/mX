@@ -184,8 +184,41 @@ pub fn write(
     heap: HeapSizes,
     fragment: Option<(&Module, &str)>,
 ) -> Result<Output, ShaderError> {
+    write_inner(m, stage, entry, constants, shader_model, heap, fragment, false)
+}
+
+/// Compile ordinary root bindings, with direct sampler registers and no heap arrays.
+pub fn write_standard(
+    m: &Module,
+    stage: naga::ShaderStage,
+    entry: Option<&str>,
+    constants: &[(&str, f64)],
+    shader_model: ShaderModel,
+    fragment: Option<(&Module, &str)>,
+) -> Result<Output, ShaderError> {
+    write_inner(m, stage, entry, constants, shader_model, HeapSizes { textures: 0, buffers: 0 }, fragment, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_inner(
+    m: &Module,
+    stage: naga::ShaderStage,
+    entry: Option<&str>,
+    constants: &[(&str, f64)],
+    shader_model: ShaderModel,
+    heap: HeapSizes,
+    fragment: Option<(&Module, &str)>,
+    standard: bool,
+) -> Result<Output, ShaderError> {
     let name = m.entry_point(stage, entry)?.name.clone();
     let roots = roots_for_entry_point(m, stage, &name)?;
+    if standard && m.entry_point_heap(stage, &name)? != 0 {
+        return Err(ShaderError::Backend {
+            label: m.label.clone(),
+            target: "HLSL Standard",
+            message: "heap shaders require native Bindless".into(),
+        });
+    }
     for r in &roots {
         debug_assert!(r.group <= MAX_ROOT_GROUP);
         if r.kind == RootKind::AccelerationStructure && shader_model < ShaderModel::V6_5 {
@@ -196,7 +229,7 @@ pub fn write(
             });
         }
     }
-    let (module, info) = m.specialize(stage, &name, constants)?;
+    let (mut module, mut info) = m.specialize(stage, &name, constants)?;
     let backend_err = |message: String| ShaderError::Backend {
         label: m.label.clone(),
         target: "HLSL",
@@ -206,7 +239,18 @@ pub fn write(
         Some((fm, fname)) => Some(hlsl::FragmentEntryPoint::new(&fm.module, fname).ok_or_else(|| backend_err(format!("no fragment entry point `{fname}` to pair with")))?),
         None => None,
     };
-    let options = options(m, shader_model, heap);
+    let mut options = options(m, shader_model, heap);
+    if standard {
+        module.entry_points.retain(|e| e.stage == stage && e.name == name);
+        naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+        info = crate::validator().validate(&module).map_err(|e| backend_err(format!("{e:?}")))?;
+        options.direct_samplers = true;
+        for r in &roots {
+            if r.kind == RootKind::Sampler {
+                options.binding_map.insert(naga::ResourceBinding { group: r.group, binding: r.binding }, target(r.group, r.binding));
+            }
+        }
+    }
     let pipeline = hlsl::PipelineOptions {
         entry_point: Some((stage, name.clone())),
     };
@@ -249,6 +293,15 @@ mod tests {
 
     fn compact(s: &str) -> String {
         s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn standard_uses_direct_sampler_registers() {
+        let m = Module::from_wgsl("standard", "@group(1) @binding(2) var tex: texture_2d<f32>; @group(1) @binding(3) var smp: sampler; @fragment fn fs() -> @location(0) vec4<f32> { return textureSample(tex, smp, vec2<f32>(0.5)); }").unwrap();
+        let out = write_standard(&m, S::Fragment, None, &[], SM, None).unwrap();
+        assert!(out.source.contains("register(s3, space1)"), "{}", out.source);
+        assert!(!out.source.contains("nagaSamplerHeap"), "{}", out.source);
+        assert_eq!(out.heap_bindings_used, 0);
     }
 
     #[test]
