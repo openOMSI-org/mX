@@ -173,13 +173,13 @@ impl Instance {
         // SAFETY: a plain query.
         let phys = unsafe { inst.raw.enumerate_physical_devices() }.unwrap_or_default();
         let mut list: Vec<Adapter> = phys.into_iter().filter_map(|p| Adapter::probe(inst, p)).collect();
-        list.sort_by_key(|a| match a.0.props.device_type {
+        list.sort_by_key(|a| (!a.0.caps.native_heap, match a.0.props.device_type {
             vk::PhysicalDeviceType::DISCRETE_GPU => 0,
             vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
             vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
             vk::PhysicalDeviceType::CPU => 4,
             _ => 3,
-        });
+        }));
         list
     }
 
@@ -202,6 +202,8 @@ pub(crate) struct Caps {
     pub api_version: u32,
     /// Dynamic rendering and synchronization2 are core (1.3), not extensions.
     pub core13: bool,
+    /// Native descriptor indexing and heap are available/enabled.
+    pub native_heap: bool,
     pub family: u32,
     pub ray_query: bool,
     /// Buffer device addresses (Vulkan 1.2 `bufferDeviceAddress`): on whenever there, as
@@ -329,17 +331,20 @@ impl Adapter {
                 (f12.shader_sampled_image_array_non_uniform_indexing, "shaderSampledImageArrayNonUniformIndexing"),
                 (f12.descriptor_binding_storage_buffer_update_after_bind, "descriptorBindingStorageBufferUpdateAfterBind"),
                 (f12.shader_storage_buffer_array_non_uniform_indexing, "shaderStorageBufferArrayNonUniformIndexing"),
-                (f12.timeline_semaphore, "timelineSemaphore"),
-                (dynamic_rendering, "dynamicRendering"),
-                (synchronization2, "synchronization2"),
             ]
             .into_iter()
             .filter(|(v, _)| *v == 0)
             .map(|(_, n)| n)
             .collect();
-            if !missing.is_empty() || (!core13 && !(has_ext(&extensions, khr::dynamic_rendering::NAME) && has_ext(&extensions, khr::synchronization2::NAME))) {
-                log::info!("mX: {name} lacks {missing:?}");
+            if f12.timeline_semaphore == 0 || dynamic_rendering == 0 || synchronization2 == 0
+                || (!core13 && !(has_ext(&extensions, khr::dynamic_rendering::NAME) && has_ext(&extensions, khr::synchronization2::NAME)))
+            {
+                log::info!("mX: {name} lacks required Vulkan synchronization or rendering features");
                 return None;
+            }
+            let native_heap = missing.is_empty();
+            if !native_heap {
+                log::info!("mX: {name} supports conventional bindings only (missing {missing:?})");
             }
             let families = raw.get_physical_device_queue_family_properties(phys);
             let family = families.iter().position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE))? as u32;
@@ -364,8 +369,8 @@ impl Adapter {
             // (ray queries with the acceleration structures in the heap, `Tlas::index`: every
             // driver with ray queries updates them after binding)
             let ray_query =
-                ray_exts && accel.acceleration_structure != 0 && accel.descriptor_binding_acceleration_structure_update_after_bind != 0 && rq.ray_query != 0 && f12.buffer_device_address != 0;
-            let heap_storage_images = f12.descriptor_binding_storage_image_update_after_bind != 0;
+                native_heap && ray_exts && accel.acceleration_structure != 0 && accel.descriptor_binding_acceleration_structure_update_after_bind != 0 && rq.ray_query != 0 && f12.buffer_device_address != 0;
+            let heap_storage_images = native_heap && f12.descriptor_binding_storage_image_update_after_bind != 0;
             let heap_acceleration_structures = ray_query;
             // (the texture slots: a sampled image per texture binding, a storage image and an
             // acceleration structure each)
@@ -385,13 +390,14 @@ impl Adapter {
                         .min(asp.max_per_stage_descriptor_update_after_bind_acceleration_structures),
                 );
             }
+            let native_heap = native_heap && textures > 0 && samplers > 0 && buffers > 0;
             let limits = t::Limits {
                 max_texture_dimension_2d: l.max_image_dimension2_d,
                 max_texture_dimension_3d: l.max_image_dimension3_d,
                 max_texture_array_layers: l.max_image_array_layers,
-                max_bindless_textures: textures,
-                max_bindless_samplers: samplers,
-                max_bindless_buffers: buffers,
+                max_bindless_textures: if native_heap { textures } else { 0 },
+                max_bindless_samplers: if native_heap { samplers } else { 0 },
+                max_bindless_buffers: if native_heap { buffers } else { 0 },
                 buffer_view_offset_alignment: (l.min_storage_buffer_offset_alignment as u32).max(4),
                 max_immediate_size: l.max_push_constants_size,
                 max_vertex_buffers: l.max_vertex_input_bindings.min(8),
@@ -406,8 +412,9 @@ impl Adapter {
             let caps = Caps {
                 api_version: props.api_version,
                 core13,
+                native_heap,
                 family,
-                ray_query,
+                ray_query: native_heap && ray_query,
                 device_address: f12.buffer_device_address != 0,
                 timestamps: l.timestamp_compute_and_graphics != 0 && families[family as usize].timestamp_valid_bits > 0,
                 bc: core.texture_compression_bc != 0,
@@ -594,13 +601,34 @@ impl Adapter {
     }
 
     pub fn request_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
+        self.request_device_inner(desc, true)
+    }
+
+    /// Open a conventional Vulkan device without descriptor indexing or a native heap.
+    pub fn request_standard_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
+        self.request_device_inner(desc, false)
+    }
+
+    fn request_device_inner(&self, desc: &DeviceDescriptor<'_>, native_heap: bool) -> Result<(Device, Queue)> {
         let a = &self.0;
-        let caps = &a.caps;
+        if native_heap && !a.caps.native_heap {
+            return Err(Error::Unsupported("a bindless heap (descriptor indexing)".into()));
+        }
+        let mut effective_caps = a.caps.clone();
+        effective_caps.native_heap = native_heap;
+        if !native_heap {
+            effective_caps.ray_query = false;
+            effective_caps.heap_storage_images = false;
+            effective_caps.heap_acceleration_structures = false;
+            effective_caps.update_unused_while_pending = false;
+            effective_caps.storage_image_non_uniform = false;
+        }
+        let caps = &effective_caps;
         let inst = &a.instance.raw;
         let textures = desc.bindless_textures.min(caps.limits.max_bindless_textures);
         let samplers = desc.bindless_samplers.min(caps.limits.max_bindless_samplers);
         let buffers = desc.bindless_buffers.min(caps.limits.max_bindless_buffers);
-        if textures == 0 || samplers == 0 || buffers == 0 {
+        if native_heap && (textures == 0 || samplers == 0 || buffers == 0) {
             return Err(Error::Unsupported("a bindless heap (descriptor indexing)".into()));
         }
 
@@ -685,14 +713,14 @@ impl Adapter {
             .shader_draw_parameters(caps.f11_draw_parameters)
             .storage_buffer16_bit_access(caps.f11_storage16);
         let mut f12 = vk::PhysicalDeviceVulkan12Features::default()
-            .descriptor_indexing(true)
-            .runtime_descriptor_array(true)
-            .descriptor_binding_partially_bound(true)
-            .descriptor_binding_sampled_image_update_after_bind(true)
+            .descriptor_indexing(native_heap)
+            .runtime_descriptor_array(native_heap)
+            .descriptor_binding_partially_bound(native_heap)
+            .descriptor_binding_sampled_image_update_after_bind(native_heap)
             .descriptor_binding_update_unused_while_pending(caps.update_unused_while_pending)
-            .shader_sampled_image_array_non_uniform_indexing(true)
-            .descriptor_binding_storage_buffer_update_after_bind(true)
-            .shader_storage_buffer_array_non_uniform_indexing(true)
+            .shader_sampled_image_array_non_uniform_indexing(native_heap)
+            .descriptor_binding_storage_buffer_update_after_bind(native_heap)
+            .shader_storage_buffer_array_non_uniform_indexing(native_heap)
             .descriptor_binding_storage_image_update_after_bind(caps.heap_storage_images)
             .shader_storage_image_array_non_uniform_indexing(caps.storage_image_non_uniform)
             .timeline_semaphore(true)
@@ -779,16 +807,20 @@ impl Adapter {
         let mut sem_type = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(0);
         // SAFETY: a plain creation on the new device.
         let timeline = unsafe { raw.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut sem_type), None) }.map_err(|e| vk_err("timeline semaphore", e))?;
-        let heap = Heap::new(
-            &raw,
-            textures,
-            samplers,
-            buffers,
-            caps.update_unused_while_pending,
-            caps.portability,
-            caps.heap_storage_images,
-            caps.heap_acceleration_structures,
-        )?;
+        let heap = if native_heap {
+            Heap::new(
+                &raw,
+                textures,
+                samplers,
+                buffers,
+                caps.update_unused_while_pending,
+                caps.portability,
+                caps.heap_storage_images,
+                caps.heap_acceleration_structures,
+            )?
+        } else {
+            Heap::empty(&raw)?
+        };
         let (textures, samplers, buffers) = heap.capacity();
         let vendor = a.props.vendor_id;
         let shared = Arc::new(Shared {
