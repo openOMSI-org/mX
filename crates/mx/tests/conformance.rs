@@ -45,6 +45,13 @@ fn gpu() -> Gpu {
             adapter.info()
         );
     }
+    if let Ok(expected) = std::env::var("MX_TEST_EXPECT_TIER") {
+        assert_eq!(
+            if adapter.is_bound_tier() { "bound" } else { "bindless" },
+            expected,
+            "conformance must run on the requested binding tier"
+        );
+    }
     eprintln!("mX conformance adapter: {:?}, bound tier: {}", adapter.info(), adapter.is_bound_tier());
     let (device, queue) = adapter
         .request_device(&DeviceDescriptor {
@@ -246,6 +253,62 @@ var<immediate> draw: Draw;
     assert_eq!(px[0], [255, 0, 0, 255]);
     assert_eq!(px[(W - 1) as usize], [0, 255, 0, 255]);
     assert_eq!(px[(W * H - 1) as usize], [0, 255, 0, 255]);
+}
+
+/// The same texture and sampler, using conventional bindings or mX's heap,
+/// must produce exactly the same pixels, including on the lowered bound tier.
+#[test]
+fn standard_and_bindless_pixel_parity() {
+    let g = gpu();
+    let (_texture, view) = g.solid([37, 89, 173, 255]);
+    let sampler = g.device.create_sampler(&SamplerDescriptor::default()).unwrap();
+    let standard = g.shader(&format!(
+        "{FULLSCREEN_VS}
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(tex, smp, i.uv); }}"
+    ));
+    let bindless = g.shader(&format!(
+        "{FULLSCREEN_VS}
+struct Draw {{ tex: u32, smp: u32 }}
+var<immediate> draw: Draw;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(mx_tex2d[draw.tex], mx_samplers[draw.smp], i.uv); }}"
+    ));
+    let standard = g.pipeline(&standard, TextureFormat::Rgba8Unorm, &[], None, &[]);
+    let bindless = g.pipeline(&bindless, TextureFormat::Rgba8Unorm, &[], None, &[]);
+    let group = g.device.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&view),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let render = |use_heap: bool| {
+        let (target, target_view) = g.target(TextureFormat::Rgba8Unorm);
+        let mut enc = g.device.create_command_encoder(None);
+        {
+            let mut rp = pass(&mut enc, &target_view, Color::BLACK);
+            if use_heap {
+                rp.set_pipeline(&bindless);
+                rp.set_immediates(0, bytemuck::cast_slice(&[view.index(), sampler.index()]));
+            } else {
+                rp.set_pipeline(&standard);
+                rp.set_bind_group(0, &group);
+            }
+            rp.draw(0..3, 0..1);
+        }
+        g.read(enc, &target)
+    };
+    let standard_pixels = render(false);
+    let bindless_pixels = render(true);
+    assert!(standard_pixels.iter().all(|p| *p == [37, 89, 173, 255]));
+    assert_eq!(standard_pixels, bindless_pixels);
 }
 
 #[test]
