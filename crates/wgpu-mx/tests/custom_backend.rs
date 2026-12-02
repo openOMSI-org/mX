@@ -95,7 +95,8 @@ fn standard_render_with_bind_groups_and_dynamic_offsets() {
     let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: wgpu::Features::IMMEDIATES,
         ..Default::default()
-    })).unwrap();
+    }))
+    .unwrap();
     let native = wgpu_mx::custom::device(&device).expect("mX device");
     if matches!(adapter.get_info().backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
         assert_eq!(native.limits().max_bindless_textures, 0);
