@@ -454,6 +454,47 @@ var<immediate> draw: Draw;
     assert_eq!(g.device.bindless_buffers_in_use(), 0);
 }
 
+/// Independently request every profile and verify what actually opened.
+#[test]
+fn requested_profiles_open_and_render() {
+    let adapter = Instance::new().default_adapter().expect("a GPU mX can use");
+    for requested in [BindingProfile::Standard, BindingProfile::Auto, BindingProfile::Bindless] {
+        let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let (device, queue, effective) = adapter.request_device_with_profile(&Default::default(), requested).unwrap();
+        let expected = requested.resolve(adapter.supports_native_bindless());
+        assert_eq!(effective, expected);
+        let g = Gpu { device, queue, _one_at_a_time: guard };
+        root_bindings(&g);
+        if effective == BindingProfile::Bindless {
+            let (_texture, view) = g.solid([37, 89, 173, 255]);
+            let sampler = g.device.create_sampler(&SamplerDescriptor::default()).unwrap();
+            let shader = g.shader(&format!(
+                "{FULLSCREEN_VS}
+struct Draw {{ tex: u32, smp: u32 }}
+var<immediate> draw: Draw;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(mx_tex2d[draw.tex], mx_samplers[draw.smp], i.uv); }}"
+            ));
+            let pipeline = g.pipeline(&shader, TextureFormat::Rgba8Unorm, &[], None, &[]);
+            let (texture, target) = g.target(TextureFormat::Rgba8Unorm);
+            let mut enc = g.device.create_command_encoder(None);
+            {
+                let mut rp = pass(&mut enc, &target, Color::BLACK);
+                rp.set_pipeline(&pipeline);
+                rp.set_immediates(0, bytemuck::cast_slice(&[view.index(), sampler.index()]));
+                rp.draw(0..3, 0..1);
+            }
+            assert!(g.read(enc, &texture).iter().all(|p| *p == [37, 89, 173, 255]));
+        } else if matches!(adapter.backend(), Backend::Dx12 | Backend::Vulkan) {
+            assert_eq!(g.device.limits().max_bindless_textures, 0);
+            assert_eq!(g.device.limits().max_bindless_buffers, 0);
+            let (_texture, view) = g.solid([37, 89, 173, 255]);
+            assert!(view.try_index().is_none());
+        }
+        g.device.wait_idle().unwrap();
+        eprintln!("mX profile verified: requested={requested:?} effective={effective:?}");
+    }
+}
+
 #[test]
 fn explicit_standard_conventional_bindings() {
     let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
