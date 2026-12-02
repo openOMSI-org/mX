@@ -212,7 +212,11 @@ fn mx_backend(backend: mx::Backend) -> Option<Backend> {
 }
 
 fn matching_adapters(instance: &mx::Instance, backends: Backends) -> Vec<mx::Adapter> {
-    instance.enumerate_adapters().into_iter().filter(|a| mx_backend(a.backend()).is_some_and(|b| backends.contains(Backends::from(b)))).collect()
+    instance
+        .enumerate_adapters()
+        .into_iter()
+        .filter(|a| mx_backend(a.backend()).is_some_and(|b| backends.contains(Backends::from(b))))
+        .collect()
 }
 
 fn adapter_preference(a: &mx::Adapter, preference: PowerPreference) -> u8 {
@@ -243,10 +247,7 @@ impl Instance {
     pub fn request_adapter(&self, options: &RequestAdapterOptions<'_, '_>) -> impl Future<Output = Result<Adapter, RequestAdapterError>> + Send + use<> {
         let mut candidates = matching_adapters(&self.inner, self.backends);
         let active = reported_backends(&candidates);
-        candidates.retain(|a| {
-            (!options.force_fallback_adapter || a.info().device_type == mx::DeviceType::Cpu)
-                && options.compatible_surface.is_none_or(|s| s.inner.is_supported_by(a))
-        });
+        candidates.retain(|a| (!options.force_fallback_adapter || a.info().device_type == mx::DeviceType::Cpu) && options.compatible_surface.is_none_or(|s| s.inner.is_supported_by(a)));
         candidates.sort_by_key(|a| adapter_preference(a, options.power_preference));
         let r = candidates.into_iter().next().map(Adapter::new);
         std::future::ready(r.ok_or(RequestAdapterError::NotFound {
