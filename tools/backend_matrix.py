@@ -92,7 +92,8 @@ def main():
                        and profiles == {"Standard": "Standard", "Auto": expected_accel, "Bindless": expected_accel}
                        and (not args.native_bindless or expected_accel == "Bindless")
                        and (case not in {"dx11", "gl", "gles", "metal2"} or expected_accel == "Standard"))
-        success = (code == 0 and parity and memory_executed and profiles_ok
+        standard_memory = "mX standard memory stress verified" in data and code == 0
+        success = (code == 0 and parity and memory_executed and profiles_ok and standard_memory
                    and "mX conformance adapter:" in data and not validation_errors)
         result = {
             "case": case, "backend": backend, "passed": success,
@@ -105,6 +106,7 @@ def main():
             "native_bindless_executed": profiles.get("Bindless") == "Bindless",
             "bindless_fallback_executed": profiles.get("Bindless") == "Standard",
             "memory_stress_executed": memory_executed,
+            "standard_memory_stress_executed": standard_memory,
             "validation_errors": validation_errors,
             "capability_skips": [line.strip() for line in data.splitlines()
                                  if "skipped:" in line.lower()],
