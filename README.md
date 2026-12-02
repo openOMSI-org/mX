@@ -74,13 +74,28 @@ window and draws into it: `cargo run -p mx --example window`.
 
 | Platform | Backend | State |
 |----------|---------|-------|
-| macOS 13+, iOS 16+ | Metal 3 | Working. openOMSI runs on it, frames match wgpu in every scene and pass compared, and Metal's API and shader validation report nothing. |
-| Linux, Android | Vulkan 1.3, or 1.2 with dynamic rendering and synchronization2 | Passes every test on MoltenVK and matches wgpu's Vulkan backend there; clean under the Khronos validation layer with synchronization validation. Not yet run on Linux or Android drivers. |
-| Windows | Direct3D 12, or Vulkan with the `vulkan` feature | Complete and compiled for `x86_64-pc-windows-msvc` in CI; not yet run on a GPU. |
-| Older GPUs (Linux, Android, Windows through ANGLE) | OpenGL ES 3.0+ / OpenGL 3.3+ with the `gl` feature: the bound tier, the heap lowered to bindings ([docs/BOUND_TIER.md](docs/BOUND_TIER.md)) | Written and compiled; not yet run on a GPU. |
-| Older Windows GPUs | Direct3D 11 (feature level 11.0, Windows 8+): the bound tier | Written and compiled; not yet run on a GPU. |
-| Older Macs (Intel, AMD), A11-A13 | Metal 2: the bound tier in the Metal backend | Runs mX's conformance tests and openOMSI's renderer (tested on an M4 run as Metal 2). |
-| No GPU (dedicated servers, tests) | The no-op device with the `noop` feature (`Backends::NOOP`, never opened unless asked for) | Written and compiled. |
+| macOS 13+, iOS 16+ (supported GPU families) | Metal 3, native bindless with argument buffer tier 2 | Historically tested on physical Apple Silicon with wgpu pixel parity and Metal validation. Hosted CI may lack a usable Metal device. |
+| Linux, Android; optional Windows/macOS | Vulkan 1.3, or 1.2 with dynamic rendering and synchronization2; descriptor indexing, update-after-bind, nonuniform indexing and timeline semaphores are required | MoltenVK historically tested; Linux lavapipe conformance and wgpu parity passed in the preceding qualification revision. Android cross-build is not a physical-device test. No non-bindless Vulkan backend yet. |
+| Windows | Direct3D 12, resource binding tier 2+, supported shader compiler/model | WARP conformance and wgpu parity passed in the preceding qualification revision. Physical GPU and tier-1 support are not qualified; tier 1 is currently rejected. |
+| Linux, Android, Windows through ANGLE | OpenGL ES 3.0+ / desktop OpenGL 3.3+ (`gl` feature), bound tier | Linux Mesa software conformance passed in the preceding qualification revision. Physical GPUs and Windows ANGLE are not qualified by those runs. |
+| Older Windows GPUs | Direct3D 11 (feature level 11.0/11.1, D3D11.1 context), bound tier | Native DX11 WARP conformance passed in the preceding qualification revision; physical hardware still required. |
+| Older Macs (Intel, AMD), A11–A13 | Metal 2, bound tier | Historically tested on an M4 forced to Metal 2 mode; older physical GPUs not established by that test. |
+| No GPU (dedicated servers, tests) | Explicit no-op device with the `noop` feature | No rendering, no native bindless; never part of automatic graphics backend selection. |
+
+The optional `BindingProfile` policy keeps Standard available on accepted
+adapters, and resolves Bindless/Auto to Standard when native heap support is
+absent. This is a shader/binding selection policy, not a complete downlevel
+implementation of Vulkan or DX12. A backend that rejects an adapter cannot
+be made compatible just by selecting Standard; try another backend or a
+compatible external renderer. Standard does not silently enable native
+bindless. The application must select matching shader/resource variants
+for the adapter it actually opens.
+
+Set `MX_GL_API=desktop` or `MX_GL_API=es` for a strict GL context choice;
+the existing `MX_GL_DESKTOP` preference still permits fallback. CI uses
+strict choices so an ES context cannot pass the desktop lane. See
+[backend qualification](docs/BACKEND_QUALIFICATION.md) for the distinction
+between software-renderer tests, cross-builds and physical GPU validation.
 
 The `vulkan` feature selects the Vulkan backend on any platform, including macOS through
 MoltenVK; the `gl` feature selects OpenGL, where the heap is kept on the CPU and shaders read
