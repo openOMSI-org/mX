@@ -356,6 +356,11 @@ impl Adapter {
     pub fn request_device_with_profile(&self, desc: &DeviceDescriptor<'_>, requested: t::BindingProfile) -> Result<(Device, Queue, t::BindingProfile)> {
         let effective = self.binding_profile(requested);
         if effective == t::BindingProfile::Standard {
+            #[cfg(windows)]
+            if let Adapter::Dx12(a) = self {
+                let (d, q) = a.request_standard_device(&device_desc!(mx_dx12, desc))?;
+                return Ok((Device::Dx12(d), Queue::Dx12(q), effective));
+            }
             #[cfg(target_vendor = "apple")]
             if let Adapter::Metal(a) = self {
                 let (d, q) = a.request_standard_device(&device_desc!(mx_metal, desc))?;
