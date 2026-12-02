@@ -199,48 +199,63 @@ impl Default for Instance {
     }
 }
 
-/// The backend mX runs on, as wgpu names it.
-fn mx_backend() -> Backend {
-    if cfg!(target_vendor = "apple") {
-        Backend::Metal
-    } else if cfg!(windows) {
-        Backend::Dx12
-    } else {
-        Backend::Vulkan
+/// Map only APIs wgpu can actually represent; native D3D11 is available
+/// through mX itself, not through a falsely labelled wgpu DX12 adapter.
+fn mx_backend(backend: mx::Backend) -> Option<Backend> {
+    match backend {
+        mx::Backend::Metal => Some(Backend::Metal),
+        mx::Backend::Dx12 => Some(Backend::Dx12),
+        mx::Backend::Vulkan => Some(Backend::Vulkan),
+        mx::Backend::Gl => Some(Backend::Gl),
+        mx::Backend::Noop | mx::Backend::Dx11 => None,
     }
+}
+
+fn matching_adapters(instance: &mx::Instance, backends: Backends) -> Vec<mx::Adapter> {
+    instance.enumerate_adapters().into_iter().filter(|a| mx_backend(a.backend()).is_some_and(|b| backends.contains(Backends::from(b)))).collect()
+}
+
+fn adapter_preference(a: &mx::Adapter, preference: PowerPreference) -> u8 {
+    match (preference, a.info().device_type) {
+        (_, mx::DeviceType::Cpu) => 3,
+        (PowerPreference::LowPower, mx::DeviceType::IntegratedGpu) | (PowerPreference::HighPerformance, mx::DeviceType::DiscreteGpu) => 0,
+        (PowerPreference::LowPower | PowerPreference::HighPerformance, _) => 1,
+        _ => 0,
+    }
+}
+
+fn reported_backends(adapters: &[mx::Adapter]) -> Backends {
+    adapters.iter().filter_map(|a| mx_backend(a.backend())).fold(Backends::empty(), |b, a| b | Backends::from(a))
 }
 
 impl Instance {
     pub fn new(desc: InstanceDescriptor) -> Self {
-        Instance {
+        Self {
             inner: Arc::new(mx::Instance::new()),
             backends: desc.backends,
         }
     }
 
-    fn serves(&self, backends: Backends) -> bool {
-        backends.contains(Backends::from(mx_backend())) && self.backends.contains(Backends::from(mx_backend()))
-    }
-
     pub fn enumerate_adapters(&self, backends: Backends) -> impl Future<Output = Vec<Adapter>> + Send + use<> {
-        let list = if self.serves(backends) {
-            self.inner.enumerate_adapters().into_iter().map(Adapter::new).collect()
-        } else {
-            Vec::new()
-        };
-        std::future::ready(list)
+        std::future::ready(matching_adapters(&self.inner, self.backends & backends).into_iter().map(Adapter::new).collect())
     }
 
-    pub fn request_adapter(&self, _options: &RequestAdapterOptions<'_, '_>) -> impl Future<Output = Result<Adapter, RequestAdapterError>> + Send + use<> {
-        let all = Backends::all();
-        let r = if self.serves(all) { self.inner.default_adapter().ok().map(Adapter::new) } else { None };
+    pub fn request_adapter(&self, options: &RequestAdapterOptions<'_, '_>) -> impl Future<Output = Result<Adapter, RequestAdapterError>> + Send + use<> {
+        let mut candidates = matching_adapters(&self.inner, self.backends);
+        let active = reported_backends(&candidates);
+        candidates.retain(|a| {
+            (!options.force_fallback_adapter || a.info().device_type == mx::DeviceType::Cpu)
+                && options.compatible_surface.is_none_or(|s| s.inner.is_supported_by(a))
+        });
+        candidates.sort_by_key(|a| adapter_preference(a, options.power_preference));
+        let r = candidates.into_iter().next().map(Adapter::new);
         std::future::ready(r.ok_or(RequestAdapterError::NotFound {
-            active_backends: self.backends,
+            active_backends: active,
             requested_backends: self.backends,
-            supported_backends: Backends::from(mx_backend()),
-            no_fallback_backends: Backends::empty(),
-            no_adapter_backends: Backends::from(mx_backend()),
-            incompatible_surface_backends: Backends::empty(),
+            supported_backends: active,
+            no_fallback_backends: if options.force_fallback_adapter { active } else { Backends::empty() },
+            no_adapter_backends: self.backends - active,
+            incompatible_surface_backends: if options.compatible_surface.is_some() { active } else { Backends::empty() },
         }))
     }
 
@@ -362,7 +377,7 @@ impl Adapter {
             device_pci_bus_id: String::new(),
             driver: format!("mX ({})", i.driver),
             driver_info: String::new(),
-            backend: mx_backend(),
+            backend: mx_backend(i.backend).expect("only representable adapters are exposed"),
             subgroup_min_size: 32,
             subgroup_max_size: 32,
             transient_saves_memory: cfg!(target_vendor = "apple"),
@@ -381,8 +396,8 @@ impl Adapter {
         f
     }
 
-    pub fn is_surface_supported(&self, _surface: &Surface<'_>) -> bool {
-        true
+    pub fn is_surface_supported(&self, surface: &Surface<'_>) -> bool {
+        surface.inner.is_supported_by(&self.inner)
     }
 
     pub fn memory_info(&self) -> Option<AdapterMemoryInfo> {
