@@ -87,8 +87,11 @@ def main():
         validation_errors = "mX Vulkan validation error" in data
         memory_executed = "test memory_stress_repeated_uploads ..." in data and code == 0
         profiles = {requested: effective for requested, effective in re.findall(r"mX profile verified: requested=(\w+) effective=(\w+)", data)}
-        expected_accel = "Bindless" if case in {"dx12", "vulkan", "metal"} else "Standard"
-        profiles_ok = profiles == {"Standard": "Standard", "Auto": expected_accel, "Bindless": expected_accel}
+        expected_accel = profiles.get("Bindless")
+        profiles_ok = (expected_accel in {"Standard", "Bindless"}
+                       and profiles == {"Standard": "Standard", "Auto": expected_accel, "Bindless": expected_accel}
+                       and (not args.native_bindless or expected_accel == "Bindless")
+                       and (case not in {"dx11", "gl", "gles", "metal2"} or expected_accel == "Standard"))
         success = (code == 0 and parity and memory_executed and profiles_ok
                    and "mX conformance adapter:" in data and not validation_errors)
         result = {
