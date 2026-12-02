@@ -958,7 +958,7 @@ impl Queue {
             .collect();
         let i = self.inner.queue.submit(raw);
         *self.inner.last_submission.lock() = i;
-        self.inner.maps.lock().extend(maps.into_iter().map(|(buffer, callback)| PendingMap { buffer, until: i, callback }));
+        self.inner.maps.lock().extend(maps.into_iter().map(|(buffer, range, mode, callback)| PendingMap { buffer, until: i, range, mode, callback }));
         self.inner.progress();
         SubmissionIndex(i.0)
     }
@@ -1677,7 +1677,7 @@ type MapCallback = Box<dyn FnOnce(Result<(), BufferAsyncError>) + Send>;
 pub struct CommandBuffer {
     inner: Option<mx::CommandBuffer>,
     /// Buffers to map once this command buffer's submission has finished.
-    maps: Vec<(Buffer, MapCallback)>,
+    maps: Vec<(Buffer, Range<u64>, MapMode, MapCallback)>,
 }
 
 impl std::fmt::Debug for CommandBuffer {
@@ -1691,7 +1691,7 @@ type EncoderCell = Arc<Mutex<Option<mx::CommandEncoder>>>;
 pub struct CommandEncoder {
     inner: EncoderCell,
     device: Arc<DeviceInner>,
-    maps: Vec<(Buffer, MapCallback)>,
+    maps: Vec<(Buffer, Range<u64>, MapMode, MapCallback)>,
 }
 
 impl std::fmt::Debug for CommandEncoder {
@@ -1722,13 +1722,14 @@ impl CommandEncoder {
     }
 
     /// Map `buffer` once the submission of this encoder's commands has finished.
-    pub fn map_buffer_on_submit<S: RangeBounds<BufferAddress>>(&mut self, buffer: &Buffer, mode: MapMode, _bounds: S, callback: impl FnOnce(Result<(), BufferAsyncError>) + Send + 'static) {
+    pub fn map_buffer_on_submit<S: RangeBounds<BufferAddress>>(&mut self, buffer: &Buffer, mode: MapMode, bounds: S, callback: impl FnOnce(Result<(), BufferAsyncError>) + Send + 'static) {
         let needed = if mode == MapMode::Read { BufferUsages::MAP_READ } else { BufferUsages::MAP_WRITE };
-        if !buffer.inner.usage.contains(needed) {
+        let range = range_of(bounds, buffer.inner.size);
+        if !buffer.inner.usage.contains(needed) || range.start > range.end || range.end > buffer.inner.size {
             callback(Err(BufferAsyncError));
             return;
         }
-        self.maps.push((buffer.clone(), Box::new(callback)));
+        self.maps.push((buffer.clone(), range, mode, Box::new(callback)));
     }
 
     pub fn build_acceleration_structures<'a>(&mut self, blas: impl IntoIterator<Item = &'a BlasBuildEntry<'a>>, tlas: impl IntoIterator<Item = &'a Tlas>) {
