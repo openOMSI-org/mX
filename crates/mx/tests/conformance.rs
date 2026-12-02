@@ -325,7 +325,10 @@ var<immediate> draw: Draw;
 
 #[test]
 fn root_bind_groups_as_in_wgpu() {
-    let g = gpu();
+    root_bindings(&gpu());
+}
+
+fn root_bindings(g: &Gpu) {
     let m = g.shader(&format!(
         "{FULLSCREEN_VS}
 struct Tint {{ c: vec4<f32> }}
@@ -376,6 +379,68 @@ struct Tint {{ c: vec4<f32> }}
     }
     let px = g.read(enc, &t);
     assert_eq!(px[100], [128, 255, 255, 255]);
+}
+
+/// This is a separate logical Vulkan device, not a root-bindings shader
+/// running on a native bindless device.
+#[cfg(feature = "vulkan")]
+#[test]
+fn vulkan_standard_without_native_heap() {
+    if std::env::var("MX_TEST_EXPECT_BACKEND").as_deref().is_ok_and(|b| b != "vulkan") {
+        return;
+    }
+    let inst = Instance::with_backends(Backends::VULKAN);
+    let adapter = inst.adapter_for(Backend::Vulkan).expect("Vulkan required");
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue, effective) = adapter.request_device_with_profile(&Default::default(), BindingProfile::Standard).unwrap();
+    assert_eq!(effective, BindingProfile::Standard);
+    assert_eq!(device.limits().max_bindless_textures, 0);
+    assert_eq!(device.limits().max_bindless_samplers, 0);
+    assert_eq!(device.limits().max_bindless_buffers, 0);
+    let g = Gpu { device, queue, _one_at_a_time: guard };
+    root_bindings(&g);
+    let (_texture, view) = g.solid([37, 89, 173, 255]);
+    assert!(view.try_index().is_none());
+    let storage = g.device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 256,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+    }).unwrap();
+    let shader = g.shader("@group(0) @binding(0) var<storage, read_write> data: array<u32>; @compute @workgroup_size(1) fn main() { data[0] = 42u; }");
+    let pipeline = g.device.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: None,
+        module: &shader,
+        entry_point: Some("main"),
+        constants: &[],
+    }).unwrap();
+    let group = g.device.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        entries: &[BindGroupEntry { binding: 0, resource: storage.as_entire_binding() }],
+    });
+    let rb = g.device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 256,
+        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+    }).unwrap();
+    let mut encoder = g.device.create_command_encoder(None);
+    {
+        let mut cp = encoder.begin_compute_pass(&Default::default());
+        cp.set_pipeline(&pipeline);
+        cp.set_bind_group(0, &group);
+        cp.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&storage, 0, &rb, 0, 256);
+    g.device.wait(g.queue.submit([encoder.finish()])).unwrap();
+    rb.map_read(0..4, |bytes| assert_eq!(bytes, &42u32.to_le_bytes())).unwrap();
+    let heap_shader = g.shader(&format!(
+        "{FULLSCREEN_VS}
+struct Draw {{ tex: u32, smp: u32 }}
+var<immediate> draw: Draw;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {{ return textureSample(mx_tex2d[draw.tex], mx_samplers[draw.smp], i.uv); }}"
+    ));
+    assert!(matches!(g.device.precompile(&heap_shader), Err(Error::Unsupported(_))));
+    assert_eq!(g.device.bindless_textures_in_use(), 0);
+    assert_eq!(g.device.bindless_buffers_in_use(), 0);
 }
 
 #[test]
