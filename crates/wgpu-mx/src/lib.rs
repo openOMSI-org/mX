@@ -185,6 +185,7 @@ impl std::error::Error for BufferAsyncError {}
 pub struct Instance {
     inner: Arc<mx::Instance>,
     backends: Backends,
+    standard: bool,
 }
 
 impl std::fmt::Debug for Instance {
@@ -237,11 +238,17 @@ impl Instance {
         Self {
             inner: Arc::new(mx::Instance::new()),
             backends: desc.backends,
+            standard: false,
         }
     }
 
+    /// Explicit conventional device creation; existing new() callers are unchanged.
+    pub fn new_standard(desc: InstanceDescriptor) -> Self {
+        Self { standard: true, ..Self::new(desc) }
+    }
+
     pub fn enumerate_adapters(&self, backends: Backends) -> impl Future<Output = Vec<Adapter>> + Send + use<> {
-        std::future::ready(matching_adapters(&self.inner, self.backends & backends).into_iter().map(Adapter::new).collect())
+        std::future::ready(matching_adapters(&self.inner, self.backends & backends).into_iter().map(|a| Adapter::new(a, self.standard)).collect())
     }
 
     pub fn request_adapter(&self, options: &RequestAdapterOptions<'_, '_>) -> impl Future<Output = Result<Adapter, RequestAdapterError>> + Send + use<> {
@@ -249,7 +256,7 @@ impl Instance {
         let active = reported_backends(&candidates);
         candidates.retain(|a| (!options.force_fallback_adapter || a.info().device_type == mx::DeviceType::Cpu) && options.compatible_surface.is_none_or(|s| s.inner.is_supported_by(a)));
         candidates.sort_by_key(|a| adapter_preference(a, options.power_preference));
-        let r = candidates.into_iter().next().map(Adapter::new);
+        let r = candidates.into_iter().next().map(|a| Adapter::new(a, self.standard));
         std::future::ready(r.ok_or(RequestAdapterError::NotFound {
             active_backends: active,
             requested_backends: self.backends,
@@ -335,12 +342,13 @@ impl SurfaceTarget<'_> {
 #[derive(Clone)]
 pub struct Adapter {
     inner: Arc<mx::Adapter>,
+    standard: bool,
 }
 identity!(Adapter);
 
 impl Adapter {
-    fn new(a: mx::Adapter) -> Self {
-        Adapter { inner: Arc::new(a) }
+    fn new(a: mx::Adapter, standard: bool) -> Self {
+        Adapter { inner: Arc::new(a), standard }
     }
 
     pub fn features(&self) -> Features {
@@ -352,7 +360,7 @@ impl Adapter {
         if self.inner.supports_timestamps() {
             f |= Features::TIMESTAMP_QUERY;
         }
-        if self.inner.supports_ray_query() {
+        if !self.standard && self.inner.supports_ray_query() {
             f |= Features::EXPERIMENTAL_RAY_QUERY;
         }
         f
@@ -415,13 +423,13 @@ impl Adapter {
         if !missing.is_empty() {
             return Err(RequestDeviceError(format!("features mX does not have: {missing:?}")));
         }
-        let (d, q) = self
-            .inner
-            .request_device(&mx::DeviceDescriptor {
-                label: desc.label,
-                ..Default::default()
-            })
-            .map_err(|e| RequestDeviceError(e.to_string()))?;
+        let descriptor = mx::DeviceDescriptor { label: desc.label, ..Default::default() };
+        let opened = if self.standard {
+            self.inner.request_device_with_profile(&descriptor, mx::BindingProfile::Standard).map(|(d, q, _)| (d, q))
+        } else {
+            self.inner.request_device(&descriptor)
+        };
+        let (d, q) = opened.map_err(|e| RequestDeviceError(e.to_string()))?;
         let inner = Arc::new(DeviceInner {
             mx: d,
             queue: q,
