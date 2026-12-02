@@ -69,6 +69,8 @@ jobs:
           ! grep -q "mX Vulkan validation error" shaders.log
       - name: wgpu-mx through wgpu's API, and as a wgpu backend
         run: cargo test -p wgpu-mx --features custom
+      - name: Compare native mX with wgpu on Vulkan
+        run: cargo test -p mx-parity --features vulkan -- --test-threads=1
       - name: Install OpenGL (Mesa llvmpipe, EGL) and Xvfb
         run: sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri xvfb
       - name: Conformance and openOMSI's OpenGL shaders on llvmpipe (OpenGL ES, then desktop)
@@ -145,3 +147,5 @@ jobs:
           cargo test -p mx --test openomsi_shaders -- --nocapture
       - name: wgpu-mx through wgpu's API, and as a wgpu backend
         run: cargo test -p wgpu-mx --features custom -- --test-threads=1
+      - name: Compare native mX with wgpu on Direct3D 12
+        run: cargo test -p mx-parity --features dx12 -- --test-threads=1
