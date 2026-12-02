@@ -297,7 +297,11 @@ mod tests {
 
     #[test]
     fn standard_uses_direct_sampler_registers() {
-        let m = Module::from_wgsl("standard", "@group(1) @binding(2) var tex: texture_2d<f32>; @group(1) @binding(3) var smp: sampler; @fragment fn fs() -> @location(0) vec4<f32> { return textureSample(tex, smp, vec2<f32>(0.5)); }").unwrap();
+        let m = Module::from_wgsl(
+            "standard",
+            "@group(1) @binding(2) var tex: texture_2d<f32>; @group(1) @binding(3) var smp: sampler; @fragment fn fs() -> @location(0) vec4<f32> { return textureSample(tex, smp, vec2<f32>(0.5)); }",
+        )
+        .unwrap();
         let out = write_standard(&m, S::Fragment, None, &[], SM, None).unwrap();
         assert!(out.source.contains("register(s3, space1)"), "{}", out.source);
         assert!(!out.source.contains("nagaSamplerHeap"), "{}", out.source);
