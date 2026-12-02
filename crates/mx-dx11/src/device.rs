@@ -70,7 +70,7 @@ impl Instance {
                         level,
                         probe: Mutex::new(Some((device, context))),
                     }));
-                    if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                    if is_software(&desc) {
                         software.push(adapter);
                     } else {
                         found.push(adapter);
@@ -86,6 +86,12 @@ impl Instance {
     pub fn default_adapter(&self) -> Result<Adapter> {
         self.enumerate_adapters().into_iter().next().ok_or(Error::NoDevice)
     }
+}
+
+// Some DXGI implementations expose the Microsoft Basic Render Driver
+// without DXGI_ADAPTER_FLAG_SOFTWARE. Never qualify it as physical hardware.
+fn is_software(desc: &DXGI_ADAPTER_DESC1) -> bool {
+    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c)
 }
 
 fn name(desc: &DXGI_ADAPTER_DESC1) -> String {
@@ -146,7 +152,7 @@ pub struct Adapter(pub(crate) Arc<AdapterInner>);
 impl Adapter {
     pub fn info(&self) -> t::AdapterInfo {
         let d = &self.0.desc;
-        let device_type = if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+        let device_type = if is_software(d) {
             t::DeviceType::Cpu
         } else if d.DedicatedVideoMemory < 512 << 20 {
             t::DeviceType::IntegratedGpu
@@ -188,7 +194,9 @@ impl Adapter {
     pub fn memory_info(&self) -> Option<t::AdapterMemory> {
         let d = &self.0.desc;
         let dedicated = if d.DedicatedVideoMemory > 0 { d.DedicatedVideoMemory as u64 } else { d.SharedSystemMemory as u64 };
-        let local = self.0.raw.cast::<IDXGIAdapter3>().ok().and_then(|a| {
+        // The software adapter's DXGI local-segment usage is not a measure
+        // of its CPU allocations. Report the unavailable metric as None.
+        let local = (!is_software(d)).then(|| self.0.raw.cast::<IDXGIAdapter3>().ok()).flatten().and_then(|a| {
             let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
             // SAFETY: a plain query into `info`.
             unsafe { a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok().map(|_| info)
