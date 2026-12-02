@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -27,131 +30,211 @@ jobs:
       - run: cargo fmt --all -- --check
 
   linux:
-    name: Linux (Vulkan)
+    name: Linux (${{ matrix.api }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: Vulkan, case: vulkan, backend: vulkan}
+          - {api: OpenGL, case: gl, backend: gl}
+          - {api: OpenGL ES, case: gles, backend: gl}
+    env:
+      MX_BACKENDS: ${{ matrix.backend }}
+      MX_TEST_EXPECT_BACKEND: ${{ matrix.backend }}
+      LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
-      - name: Install Vulkan (Mesa lavapipe)
+        with:
+          key: ${{ matrix.case }}
+      - name: Install Mesa and diagnostics
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-validationlayers
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-validationlayers libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri xvfb xauth
+          python -m pip install psutil==7.2.1
+      - name: Select desktop OpenGL
+        if: matrix.case == 'gl'
+        run: echo 'MX_GL_DESKTOP=1' >> "$GITHUB_ENV"
       - name: Clippy
+        if: matrix.case == 'vulkan'
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy -p wgpu-mx --features custom --all-targets -- -D warnings
       - name: Unit tests
+        if: matrix.case == 'vulkan'
         run: cargo test -p mx-types -p mx-shader --all-features
-      - name: Conformance tests on lavapipe
-        env:
-          MX_BACKENDS: vulkan
-          MX_TEST_EXPECT_BACKEND: vulkan
-        run: cargo test -p mx --test conformance -- --test-threads=1
-      - name: Conformance tests under the validation layer
-        env:
-          MX_BACKENDS: vulkan
-          MX_TEST_EXPECT_BACKEND: vulkan
-          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
-          VK_KHRONOS_VALIDATION_VALIDATE_SYNC: "true"
-        run: |
-          set -o pipefail
-          cargo test -p mx --test conformance -- --test-threads=1 2>&1 | tee validation.log
-          ! grep -q "mX Vulkan validation error" validation.log
-      - name: openOMSI's shaders on lavapipe under the validation layer
+      - name: Vulkan validation and synchronization
+        if: matrix.case == 'vulkan'
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_KHRONOS_VALIDATION_VALIDATE_SYNC: 'true'
         run: |
+          python tools/backend_matrix.py --case vulkan
           set -o pipefail
-          cargo test -p mx --test openomsi_shaders -- --nocapture 2>&1 | tee shaders.log
-          ! grep -q "mX Vulkan validation error" shaders.log
-      - name: wgpu-mx through wgpu's API, and as a wgpu backend
-        run: cargo test -p wgpu-mx --features custom
-      - name: Compare native mX with wgpu on Vulkan
+          cargo test -p mx --test openomsi_shaders -- --nocapture 2>&1 | tee target/mx-backend-matrix/shaders.log
+          ! grep -q "mX Vulkan validation error" target/mx-backend-matrix/shaders.log
+      - name: OpenGL conformance and shaders
+        if: matrix.backend == 'gl'
+        run: |
+          xvfb-run -a python tools/backend_matrix.py --case ${{ matrix.case }}
+          xvfb-run -a cargo test -p mx --test openomsi_shaders -- --nocapture --test-threads=1
+      - name: Memory stress and resource lifetime
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a python tools/memory_stress.py --rounds 128
+      - name: wgpu API compatibility
+        if: matrix.case == 'vulkan'
+        run: cargo test -p wgpu-mx --features custom -- --test-threads=1
+      - name: Scoped buffer mapping
+        if: matrix.backend == 'gl'
+        run: xvfb-run -a cargo test -p wgpu-mx --features custom --test custom_backend mapped_read_subrange_is_correct -- --test-threads=1
+      - name: Compare mX with wgpu
+        if: matrix.case == 'vulkan'
         run: cargo test -p mx-parity --features vulkan -- --test-threads=1
-      - name: Install OpenGL (Mesa llvmpipe, EGL) and Xvfb
-        run: sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri xvfb
-      - name: Conformance and openOMSI's OpenGL shaders on llvmpipe (OpenGL ES, then desktop)
-        env:
-          MX_BACKENDS: gl
-          MX_TEST_EXPECT_BACKEND: gl
-        run: |
-          xvfb-run -a cargo test -p mx --test conformance --test openomsi_shaders -- --test-threads=1 --nocapture
-          MX_GL_DESKTOP=1 xvfb-run -a cargo test -p mx --test conformance --test openomsi_shaders -- --test-threads=1 --nocapture
-      - name: wgpu-compatible scoped mapping on OpenGL and GLES
-        env:
-          MX_BACKENDS: gl
-        run: |
-          xvfb-run -a cargo test -p wgpu-mx --features custom --test custom_backend mapped_read_subrange_is_correct -- --test-threads=1
-          MX_GL_DESKTOP=1 xvfb-run -a cargo test -p wgpu-mx --features custom --test custom_backend mapped_read_subrange_is_correct -- --test-threads=1
       - name: Android (Vulkan) compiles
+        if: matrix.case == 'vulkan'
         run: |
           rustup target add aarch64-linux-android
           cargo check -p wgpu-mx --features custom --target aarch64-linux-android
-
-  macos:
-    # (the virtual GPU of GitHub's macOS runners lacks what mX needs, so the tests on Metal
-    # run on real Macs; here the Metal backend is built and linted)
-    name: macOS (Metal, build)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Clippy
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy -p wgpu-mx --features custom --all-targets -- -D warnings
-      - name: Unit tests
-        run: cargo test -p mx-types -p mx-shader --all-features
-      - name: iOS (Metal) compiles
-        run: |
-          rustup target add aarch64-apple-ios
-          cargo check -p wgpu-mx --features custom --target aarch64-apple-ios
+          name: linux-${{ matrix.case }}-reports
+          path: |
+            target/mx-backend-matrix/
+            target/mx-memory/
+          if-no-files-found: warn
 
   windows:
-    name: Windows (Direct3D 12)
+    name: Windows (${{ matrix.api }})
     runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: DirectX 11, case: dx11}
+          - {api: DirectX 12, case: dx12}
+    env:
+      MX_BACKENDS: ${{ matrix.case }}
+      MX_TEST_EXPECT_BACKEND: ${{ matrix.case }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.case }}
+      - run: python -m pip install psutil==7.2.1
       - name: Clippy
+        if: matrix.case == 'dx12'
         run: |
           cargo clippy -p mx-dx12 -p mx-dx11 -p mx -p mx-upscale -p wgpu-mx --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy -p wgpu-mx --features custom --all-targets -- -D warnings
       - name: Unit tests
+        if: matrix.case == 'dx12'
         run: cargo test -p mx-types -p mx-shader --all-features
-      - name: Conformance tests on Direct3D 11 and Direct3D 12
-        run: python tools/backend_matrix.py --case dx11 --case dx12
-      - name: Upload backend conformance reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-backend-conformance
-          path: target/mx-backend-matrix/
-          if-no-files-found: warn
-      # (openOMSI's shaders through DXC, as the game ships it: the Windows SDK's dxcompiler.dll
-      # and dxil.dll on the path, or mX falls back to FXC)
-      - name: openOMSI's shaders through DXC on WARP
+      - name: Native API conformance on WARP
+        run: python tools/backend_matrix.py --case ${{ matrix.case }}
+      - name: Memory stress and resource lifetime
+        if: ${{ !cancelled() }}
+        run: python tools/memory_stress.py --rounds 128
+      - name: openOMSI shader compilation (cold and warm)
         shell: pwsh
         run: |
           $dxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\dxcompiler.dll" | Sort-Object FullName -Descending | Select-Object -First 1
-          if ($dxc) { $env:PATH = "$($dxc.DirectoryName);$env:PATH"; Write-Host "DXC: $($dxc.FullName)" } else { Write-Host "no dxcompiler.dll in the Windows SDK: FXC" }
-          # (once into an empty shader cache, then again from it: what a second start costs)
+          if ($dxc) { $env:PATH = "$($dxc.DirectoryName);$env:PATH"; Write-Host "DXC: $($dxc.FullName)" }
           $env:MX_SHADER_CACHE = Join-Path $env:RUNNER_TEMP "mx-shaders"
           Remove-Item -Recurse -Force $env:MX_SHADER_CACHE -ErrorAction SilentlyContinue
           cargo test -p mx --test openomsi_shaders -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "again, from the shader cache:"
           cargo test -p mx --test openomsi_shaders -- --nocapture
-      - name: wgpu-mx through wgpu's API, and as a wgpu backend
+      - name: wgpu API compatibility
+        if: matrix.case == 'dx12'
         run: cargo test -p wgpu-mx --features custom -- --test-threads=1
-      - name: Compare native mX with wgpu on Direct3D 12
+      - name: Compare mX with wgpu
+        if: matrix.case == 'dx12'
         run: cargo test -p mx-parity --features dx12 -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-${{ matrix.case }}-reports
+          path: |
+            target/mx-backend-matrix/
+            target/mx-memory/
+          if-no-files-found: warn
+
+  macos:
+    name: Apple (Metal)
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      MX_BACKENDS: metal
+      MX_TEST_EXPECT_BACKEND: metal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+      - run: python -m pip install psutil==7.2.1
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p wgpu-mx --features custom --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test -p mx-types -p mx-shader --all-features
+      - name: Probe Metal runtime on hosted runner
+        id: metal
+        run: |
+          set -o pipefail
+          mkdir -p target/mx-backend-matrix
+          cargo test -p mx --test conformance metal_runtime_probe -- --exact --nocapture 2>&1 | tee target/mx-backend-matrix/metal-probe.log
+          if grep -q 'MX_METAL_RUNTIME_AVAILABLE' target/mx-backend-matrix/metal-probe.log; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          elif grep -q 'MX_METAL_RUNTIME_UNAVAILABLE:' target/mx-backend-matrix/metal-probe.log; then
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo 'Metal runtime NOT QUALIFIED: hosted runner cannot open a device.' >> "$GITHUB_STEP_SUMMARY"
+            echo '::warning::Metal runtime unavailable; only build checks are qualified.'
+          else
+            exit 1
+          fi
+      - name: Metal conformance (native and bound)
+        if: steps.metal.outputs.available == 'true'
+        run: python tools/backend_matrix.py --case metal --case metal2
+      - name: Metal memory stress
+        if: steps.metal.outputs.available == 'true' && !cancelled()
+        run: python tools/memory_stress.py --rounds 128
+      - name: Metal shaders and wgpu parity
+        if: steps.metal.outputs.available == 'true'
+        run: |
+          cargo test -p mx --test openomsi_shaders -- --nocapture
+          cargo test -p mx-parity -- --test-threads=1
+      - name: iOS (Metal) compiles
+        if: ${{ !cancelled() }}
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo check -p wgpu-mx --features custom --target aarch64-apple-ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apple-metal-reports
+          path: |
+            target/mx-backend-matrix/
+            target/mx-memory/
+          if-no-files-found: warn
