@@ -50,16 +50,6 @@ pub fn is_mx(d: &wgpu::Device) -> bool {
     d.as_custom::<MxDevice>().is_some()
 }
 
-fn mx_backend() -> wgpu::Backend {
-    if cfg!(target_vendor = "apple") {
-        wgpu::Backend::Metal
-    } else if cfg!(windows) {
-        wgpu::Backend::Dx12
-    } else {
-        wgpu::Backend::Vulkan
-    }
-}
-
 macro_rules! debug_name {
     ($($t:ident),*) => {$(
         impl std::fmt::Debug for $t {
@@ -104,11 +94,12 @@ debug_name!(
 
 struct MxInstance {
     inner: Arc<mx::Instance>,
+    backends: wgpu::Backends,
 }
 
 impl InstanceInterface for MxInstance {
-    fn new(_desc: wgpu::InstanceDescriptor) -> Self {
-        MxInstance { inner: Arc::new(mx::Instance::new()) }
+    fn new(desc: wgpu::InstanceDescriptor) -> Self {
+        MxInstance { inner: Arc::new(mx::Instance::new()), backends: desc.backends }
     }
 
     unsafe fn create_surface(&self, target: wgpu::SurfaceTargetUnsafe) -> Result<DispatchSurface, wgpu::CreateSurfaceError> {
@@ -134,14 +125,18 @@ impl InstanceInterface for MxInstance {
         }))
     }
 
-    fn request_adapter(&self, _options: &wgpu::RequestAdapterOptions<'_, '_>) -> Pin<Box<dyn RequestAdapterFuture>> {
-        let r = self.inner.default_adapter().ok().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a))));
+    fn request_adapter(&self, options: &wgpu::RequestAdapterOptions<'_, '_>) -> Pin<Box<dyn RequestAdapterFuture>> {
+        let mut candidates = crate::matching_adapters(&self.inner, self.backends);
+        let active = crate::reported_backends(&candidates);
+        candidates.retain(|a| !options.force_fallback_adapter || a.info().device_type == mx::DeviceType::Cpu);
+        candidates.sort_by_key(|a| crate::adapter_preference(a, options.power_preference));
+        let r = candidates.into_iter().next().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a))));
         Box::pin(std::future::ready(r.ok_or(wgpu::RequestAdapterError::NotFound {
-            active_backends: wgpu::Backends::from(mx_backend()),
-            requested_backends: wgpu::Backends::from(mx_backend()),
-            supported_backends: wgpu::Backends::from(mx_backend()),
-            no_fallback_backends: wgpu::Backends::empty(),
-            no_adapter_backends: wgpu::Backends::from(mx_backend()),
+            active_backends: active,
+            requested_backends: self.backends,
+            supported_backends: active,
+            no_fallback_backends: if options.force_fallback_adapter { active } else { wgpu::Backends::empty() },
+            no_adapter_backends: self.backends - active,
             incompatible_surface_backends: wgpu::Backends::empty(),
         })))
     }
@@ -155,11 +150,7 @@ impl InstanceInterface for MxInstance {
     }
 
     fn enumerate_adapters(&self, backends: wgpu::Backends) -> Pin<Box<dyn EnumerateAdapterFuture>> {
-        let list = if backends.contains(wgpu::Backends::from(mx_backend())) {
-            self.inner.enumerate_adapters().into_iter().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a)))).collect()
-        } else {
-            Vec::new()
-        };
+        let list = crate::matching_adapters(&self.inner, self.backends & backends).into_iter().map(|a| DispatchAdapter::custom(MxAdapter(Arc::new(a)))).collect();
         Box::pin(std::future::ready(list))
     }
 }
@@ -199,7 +190,7 @@ impl MxAdapter {
             device_pci_bus_id: String::new(),
             driver: format!("mX ({})", i.driver),
             driver_info: String::new(),
-            backend: mx_backend(),
+            backend: crate::mx_backend(i.backend).expect("only representable adapters are exposed"),
             subgroup_min_size: 32,
             subgroup_max_size: 32,
             transient_saves_memory: cfg!(target_vendor = "apple"),
@@ -261,8 +252,8 @@ impl AdapterInterface for MxAdapter {
         Box::pin(std::future::ready(Ok((DispatchDevice::custom(MxDevice(inner.clone())), DispatchQueue::custom(MxQueue(inner))))))
     }
 
-    fn is_surface_supported(&self, _surface: &DispatchSurface) -> bool {
-        true
+    fn is_surface_supported(&self, surface: &DispatchSurface) -> bool {
+        surface.as_custom::<MxSurface>().is_some_and(|s| s.inner.is_supported_by(&self.0))
     }
 
     fn features(&self) -> wgpu::Features {
