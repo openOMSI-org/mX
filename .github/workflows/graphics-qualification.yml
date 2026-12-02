@@ -1,0 +1,69 @@
+name: Graphics qualification
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphics-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  MX_STRESS_ROUNDS: 512
+  RUST_BACKTRACE: 1
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install software graphics drivers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-validationlayers libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri xvfb
+      - name: Stress all Linux APIs
+        run: xvfb-run -a python tools/backend_matrix.py --case vulkan --case gles --case gl --release
+      - name: Compare the three binding paths
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p target/mx-backend-matrix
+          cargo test -p mx-parity --features vulkan --release synthetic_binding_benchmark -- --ignored --nocapture --test-threads=1 2>&1 | tee target/mx-backend-matrix/binding-benchmark.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-graphics-qualification
+          path: target/mx-backend-matrix/
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Stress Direct3D 11 and 12
+        run: python tools/backend_matrix.py --case dx11 --case dx12 --release
+      - name: Compare the three binding paths
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/mx-backend-matrix | Out-Null
+          cargo test -p mx-parity --features dx12 --release synthetic_binding_benchmark -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath target/mx-backend-matrix/binding-benchmark.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-graphics-qualification
+          path: target/mx-backend-matrix/
+          if-no-files-found: error
