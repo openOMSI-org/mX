@@ -75,21 +75,37 @@ window and draws into it: `cargo run -p mx --example window`.
 | Platform | Backend | State |
 |----------|---------|-------|
 | macOS 13+, iOS 16+ (supported GPU families) | Metal 3, native bindless with argument buffer tier 2 | Historically tested on physical Apple Silicon with wgpu pixel parity and Metal validation. Hosted CI may lack a usable Metal device. |
-| Linux, Android; optional Windows/macOS | Vulkan 1.3, or 1.2 with dynamic rendering and synchronization2; descriptor indexing, update-after-bind, nonuniform indexing and timeline semaphores are required | MoltenVK historically tested; Linux lavapipe conformance and wgpu parity passed in the preceding qualification revision. Android cross-build is not a physical-device test. No non-bindless Vulkan backend yet. |
-| Windows | Direct3D 12, resource binding tier 2+, supported shader compiler/model | WARP conformance and wgpu parity passed in the preceding qualification revision. Physical GPU and tier-1 support are not qualified; tier 1 is currently rejected. |
+| Linux, Android; optional Windows/macOS | Vulkan 1.3, or 1.2 with dynamic rendering, synchronization2 and timeline semaphores; native Bindless additionally requires descriptor indexing | MoltenVK historically tested; Linux lavapipe conformance and wgpu parity passed in the preceding qualification revision. Android cross-build is not a physical-device test. Independent Standard device implementation added; qualification pending. |
+| Windows | Direct3D 12, conventional tier 1 or native bindless tier 2+, supported shader compiler/model | WARP conformance and wgpu parity passed in the preceding qualification revision. Experimental independent Standard device admits tier 1; physical GPU and tier-1 runtime qualification pending. |
 | Linux, Android, Windows through ANGLE | OpenGL ES 3.0+ / desktop OpenGL 3.3+ (`gl` feature), bound tier | Linux Mesa software conformance passed in the preceding qualification revision. Physical GPUs and Windows ANGLE are not qualified by those runs. |
 | Older Windows GPUs | Direct3D 11 (feature level 11.0/11.1, D3D11.1 context), bound tier | Native DX11 WARP conformance passed in the preceding qualification revision; physical hardware still required. |
 | Older Macs (Intel, AMD), A11–A13 | Metal 2, bound tier | Historically tested on an M4 forced to Metal 2 mode; older physical GPUs not established by that test. |
 | No GPU (dedicated servers, tests) | Explicit no-op device with the `noop` feature | No rendering, no native bindless; never part of automatic graphics backend selection. |
 
-The optional `BindingProfile` policy keeps Standard available on accepted
-adapters, and resolves Bindless/Auto to Standard when native heap support is
-absent. This is a shader/binding selection policy, not a complete downlevel
-implementation of Vulkan or DX12. A backend that rejects an adapter cannot
-be made compatible just by selecting Standard; try another backend or a
-compatible external renderer. Standard does not silently enable native
-bindless. The application must select matching shader/resource variants
-for the adapter it actually opens.
+The explicit device profile API is the experimental foundation of the mX 2.0
+migration. Existing `request_device` callers retain their original behavior.
+
+```rust
+let (device, queue, effective) =
+    adapter.request_device_with_profile(&descriptor, mx::BindingProfile::Standard)?;
+```
+
+Standard selects conventional bindings independently of native bindless
+support. Bindless and Auto resolve to Standard if native heap capability
+is absent; the effective profile is returned to the caller. Auto currently
+uses capabilities, not performance measurements. Select the matching shader
+and resource variants. DX12 Standard still uses ordinary descriptor tables
+and descriptor heaps, as required by D3D12, but no native bindless arrays.
+Vulkan Standard requires Vulkan 1.2/1.3 with the synchronization and rendering
+features listed above. Native heap shaders are not portable to those
+independent Standard devices; use ordinary bind groups instead.
+
+For wgpu-shaped code, `wgpu_mx::Instance::new_standard` and
+`wgpu_mx::custom::instance_standard` opt into this device path without
+changing existing constructors. The compatibility facade is not a guarantee
+of complete wgpu API parity. Standard implementations and hardware coverage
+are still being qualified; do not interpret adapter enumeration or a
+software-driver pass as proof of physical GPU compatibility.
 
 Set `MX_GL_API=desktop` or `MX_GL_API=es` for a strict GL context choice;
 the existing `MX_GL_DESKTOP` preference still permits fallback. CI uses
