@@ -166,6 +166,6 @@ wgpu and the CI setup.
 mX is free software under the [GNU Affero General Public License, version 3](LICENSE)
 (`SPDX-License-Identifier: AGPL-3.0-only`), the same license as openOMSI.
 
-mX is part of [openOMSI.org](https://github.com/openOMSI-org). The openOMSI name and logos fall
+mX is part of [openOMSI.net](https://github.com/openOMSI-org). The openOMSI name and logos fall
 under openOMSI's [trademark policy](https://github.com/openOMSI-org/openOMSI/blob/main/TRADEMARKS.md),
 and the license does not grant permission to use them.
