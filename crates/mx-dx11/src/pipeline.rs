@@ -80,12 +80,15 @@ fn compile(label: &str, source: &str, entry: &str, profile: &str) -> Result<Vec<
         source,
         entry,
         profile,
-        flags: "O3 strict",
+        flags: "O1 strict",
     };
     if let Some(code) = disk.and_then(|d| d.get(&key)) {
         return Ok(code);
     }
+    let started = std::time::Instant::now();
+    log::info!("mX DX11: compiling {label} ({entry}, {profile})");
     let code = bytes(&compile_fxc(label, source, entry, profile)?).to_vec();
+    log::info!("mX DX11: compiled {label} ({entry}, {profile}) in {:?}", started.elapsed());
     if let Some(d) = disk {
         d.put(&key, &code);
     }
@@ -97,8 +100,8 @@ fn compile_fxc(label: &str, source: &str, entry: &str, profile: &str) -> Result<
     let profile = std::ffi::CString::new(profile).expect("a profile");
     let mut code = None;
     let mut errors = None;
-    // (as wgpu-hal: optimised, IEEE strictness off, row-major matrices are naga's business)
-    let flags = D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS;
+    // FXC level 3 can take minutes on large scene shaders. Keep normal optimization.
+    let flags = D3DCOMPILE_OPTIMIZATION_LEVEL1 | D3DCOMPILE_ENABLE_STRICTNESS;
     // SAFETY: the source, entry point and profile live over the call.
     let r = unsafe {
         D3DCompile(
