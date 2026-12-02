@@ -208,8 +208,15 @@ impl Context {
         };
         e.initialize(display).map_err(|_| Error::NoDevice)?;
         let desktop_first = std::env::var_os("MX_GL_DESKTOP").is_some();
-        let apis = if desktop_first { [Api::Desktop, Api::Es] } else { [Api::Es, Api::Desktop] };
-        for api in apis {
+        // An explicit API is strict; the legacy preference may still fall back.
+        let apis: &[Api] = match std::env::var("MX_GL_API").as_deref() {
+            Ok("desktop") => &[Api::Desktop],
+            Ok("es") => &[Api::Es],
+            Ok(_) => return Err(Error::NoDevice),
+            Err(_) if desktop_first => &[Api::Desktop, Api::Es],
+            Err(_) => &[Api::Es, Api::Desktop],
+        };
+        for &api in apis {
             if let Some(ctx) = Self::with_api(&lib, display, api) {
                 return Ok(ctx);
             }
