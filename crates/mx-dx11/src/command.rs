@@ -503,10 +503,7 @@ fn run(ctx: &mut Ctx, shared: &Shared, st: &mut State, cmd: Cmd) {
                     bottom: 1,
                     back: 1,
                 };
-                let d = &dst.0;
-                for r in [d.raw.as_ref(), d.cb.as_ref()].into_iter().flatten() {
-                    c.CopySubresourceRegion(r, 0, d_o as u32, 0, 0, src.resource(), 0, Some(&bx));
-                }
+                c.CopySubresourceRegion(dst.resource(), 0, d_o as u32, 0, 0, src.resource(), 0, Some(&bx));
             }
             Cmd::CopyBufferToTexture(src, layout, dst, mip, origin, size) => {
                 let len = (src.size() - layout.offset) as usize;
@@ -865,9 +862,10 @@ struct Binds {
 /// shaders may have written that.
 fn constant_buffer(ctx: &Ctx, b: &Buffer, offset: u64, size: u64) -> Option<(ID3D11Buffer, u32, u32)> {
     let cb = b.0.cb.clone()?;
-    if let (Some(raw), true) = (&b.0.raw, b.usage().contains(t::BufferUsages::STORAGE)) {
-        // SAFETY: two buffers of the same size.
-        unsafe { ctx.context.CopySubresourceRegion(&cb, 0, 0, 0, 0, raw, 0, None) };
+    if let Some(raw) = &b.0.raw {
+        // SAFETY: the mirror and source are distinct buffers of identical size.
+        // Whole-resource copies avoid optional partial constant-buffer updates.
+        unsafe { ctx.context.CopyResource(&cb, raw) };
     }
     // (in shader constants of 16 bytes; the window a multiple of 16 constants)
     let first = (offset / 16) as u32;
