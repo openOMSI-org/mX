@@ -12,9 +12,9 @@ import psutil
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rounds", type=int, default=128)
+    parser.add_argument("--rounds", type=int, default=256)
     parser.add_argument("--release", action="store_true")
-    parser.add_argument("--max-growth-mib", type=int, default=128)
+    parser.add_argument("--max-growth-mib", type=int, default=64)
     parser.add_argument("--output", type=Path, default=Path("target/mx-memory"))
     args = parser.parse_args()
     if not 8 <= args.rounds <= 4096:
