@@ -346,7 +346,7 @@ impl Adapter {
                 || synchronization2 == 0
                 || (!core13 && !(has_ext(&extensions, khr::dynamic_rendering::NAME) && has_ext(&extensions, khr::synchronization2::NAME)))
             {
-                log::info!("mX: {name} lacks required Vulkan synchronization or rendering features");
+                log::info!("mX: {name} lacks required Vulkan synchronization or rendering features: timelineSemaphore={}, dynamicRendering={}, synchronization2={}, dynamicRenderingExtension={}, synchronization2Extension={}, core13={core13}", f12.timeline_semaphore != 0, dynamic_rendering != 0, synchronization2 != 0, has_ext(&extensions, khr::dynamic_rendering::NAME), has_ext(&extensions, khr::synchronization2::NAME));
                 return None;
             }
             let native_heap = missing.is_empty();
