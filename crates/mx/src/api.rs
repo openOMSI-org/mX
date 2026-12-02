@@ -314,7 +314,7 @@ impl Adapter {
     /// candidates for opting into native bindless acceleration.
     pub fn supports_native_bindless(&self) -> bool {
         let limits = self.limits();
-        self.backend() != t::Backend::Noop && !self.is_bound_tier() && limits.max_bindless_textures > 0 && limits.max_bindless_samplers > 0
+        self.backend() != t::Backend::Noop && !self.is_bound_tier() && limits.max_bindless_textures > 0 && limits.max_bindless_samplers > 0 && limits.max_bindless_buffers > 0
     }
 
     /// Resolve a requested profile before choosing shaders and bind groups.
@@ -348,6 +348,25 @@ impl Adapter {
     /// Whether `format` renders and resolves with `samples` samples per pixel.
     pub fn supports_msaa(&self, format: t::TextureFormat, samples: u32) -> bool {
         on!(Adapter, self, a => a.supports_msaa(format, samples))
+    }
+
+    /// Open a device using an explicit binding strategy, returning the effective
+    /// profile. Unlike legacy request_device, this does not silently use a native
+    /// heap for Standard. Unsupported conventional implementations return an error.
+    pub fn request_device_with_profile(&self, desc: &DeviceDescriptor<'_>, requested: t::BindingProfile) -> Result<(Device, Queue, t::BindingProfile)> {
+        let effective = self.binding_profile(requested);
+        if effective == t::BindingProfile::Standard {
+            #[cfg(feature = "vulkan")]
+            if let Adapter::Vulkan(a) = self {
+                let (d, q) = a.request_standard_device(&vulkan_device_desc!(desc))?;
+                return Ok((Device::Vulkan(d), Queue::Vulkan(q), effective));
+            }
+            if !self.is_bound_tier() && self.backend() != t::Backend::Noop {
+                return Err(Error::Unsupported("independent Standard device on this backend".into()));
+            }
+        }
+        let (device, queue) = self.request_device(desc)?;
+        Ok((device, queue, effective))
     }
 
     pub fn request_device(&self, desc: &DeviceDescriptor<'_>) -> Result<(Device, Queue)> {
