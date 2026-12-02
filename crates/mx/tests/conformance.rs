@@ -58,7 +58,9 @@ fn gpu() -> Gpu {
             "conformance must run on the requested binding tier"
         );
     }
-    if adapter.backend() == Backend::Gl && let Ok(expected) = std::env::var("MX_GL_API") {
+    if adapter.backend() == Backend::Gl
+        && let Ok(expected) = std::env::var("MX_GL_API")
+    {
         let es = adapter.info().driver.contains("OpenGL ES");
         assert_eq!(es, expected == "es", "unexpected GL API: {:?}", adapter.info());
     }
